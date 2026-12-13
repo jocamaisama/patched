@@ -68,6 +68,9 @@ SamplerInstrument::SamplerInstrument()
                                     juce::AudioParameterFloatAttributes().withLabel ("dB").withStringFromValueFunction ([] (float v, int)
                                     { return juce::String (v, 1); })));
 
+    juce::AudioProcessor::addParameter (bendRange = new juce::AudioParameterInt (juce::ParameterID { "bend", 1 }, "Bend range", 0, 24, 2,
+                                    juce::AudioParameterIntAttributes().withLabel ("st")));
+
     for (auto& p : shownPositions)
         p.store (-1.0f);
 }
@@ -387,6 +390,11 @@ void SamplerInstrument::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             startVoice (m.getNoteNumber(), m.getFloatVelocity());
         else if (m.isNoteOff())
             stopNote (m.getNoteNumber());
+        else if (m.isPitchWheel())
+        {
+            const double bend = (m.getPitchWheelValue() - 8192) / 8192.0;
+            bendRatio = std::pow (2.0, bend * bendRange->get() / 12.0);
+        }
         else if (m.isSustainPedalOn())
             sustainDown = true;
         else if (m.isSustainPedalOff())
@@ -479,7 +487,7 @@ void SamplerInstrument::renderVoices (juce::AudioBuffer<float>& out, int start, 
             if (outR != nullptr)
                 outR[i] += r * g;
 
-            v.position += v.increment;
+            v.position += v.increment * bendRatio;
 
             if (! v.envelope.isActive())
             {

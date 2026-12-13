@@ -289,7 +289,7 @@ void ModulationEngine::process (int numSamples, juce::AudioPlayHead* playHead, b
         const int target = a.target.load (std::memory_order_relaxed);
         if (lfo < 0 || ! juce::isPositiveAndBelow (target, (int) n))
             continue;
-        offsets[(size_t) target] += 0.5f * a.depth.load (std::memory_order_relaxed) * lfoValue[(size_t) lfo].load (std::memory_order_relaxed);
+        offsets[(size_t) target] += a.depth.load (std::memory_order_relaxed) * lfoValue[(size_t) lfo].load (std::memory_order_relaxed);
     }
 
     for (size_t i = 0; i < n; ++i)

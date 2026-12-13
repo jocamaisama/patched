@@ -25,9 +25,22 @@ public:
         mixKnob.setTooltip ("Dry / wet");
         mixKnob.setPopupDisplayEnabled (true, true, nullptr);
         mixKnob.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 100)) + "% wet"; };
-        mixKnob.onValueChange = [this] { if (auto* i = insert()) i->mix = (float) mixKnob.getValue(); };
+        mixKnob.onValueChange = [this] { if (auto* i = insert()) i->mix = (float) mixKnob.getValue(); if (onMixChanged) onMixChanged(); };
         addChildComponent (mixKnob);
         refresh();
+    }
+
+    /** Called when the mouse comes over this row (the strip shows a big MIX knob for it). */
+    std::function<void (int position)> onHover;
+    std::function<void()> onMixChanged;
+    int getPosition() const noexcept   { return position; }
+
+    void mouseEnter (const juce::MouseEvent&) override   { if (onHover) onHover (position); }
+
+    void syncMix()
+    {
+        if (auto* i = insert(); i != nullptr && ! mixKnob.isMouseButtonDown())
+            mixKnob.setValue (i->mix.load(), juce::dontSendNotification);
     }
 
     InsertSlot* insert() const
@@ -42,7 +55,10 @@ public:
         const bool filled = i != nullptr && (i->hasPlugin() || i->missingPluginXml != nullptr);
         mixKnob.setVisible (filled);
         if (i != nullptr)
+        {
             mixKnob.setValue (i->mix.load(), juce::dontSendNotification);
+            mixKnob.attachModTarget (owner.getProcessor(), owner.getProcessor().getInsertMixId (i));
+        }
         repaint();
     }
 
@@ -131,7 +147,7 @@ public:
 private:
     EffectsView& owner;
     const int chainId, position;
-    juce::Slider mixKnob;
+    RackKnob mixKnob;
     bool dragging = false, ignoreClick = false;
 };
 
@@ -147,6 +163,8 @@ public:
         for (int i = 0; i < EffectChain::numInserts; ++i)
         {
             rows.push_back (std::make_unique<InsertRow> (owner, chainId, i));
+            rows.back()->onHover = [this] (int pos) { selectInsert (pos); };
+            rows.back()->onMixChanged = [this] { syncBigMix(); };
             addAndMakeVisible (*rows.back());
         }
 
@@ -158,6 +176,20 @@ public:
 
         fader.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 64, 16);
         addAndMakeVisible (fader);
+
+        // A full-size dry/wet knob for the insert under the mouse (or last pointed at).
+        bigMix.setRange (0.0, 1.0);
+        bigMix.setDoubleClickReturnValue (true, 1.0);
+        bigMix.setColour (juce::Slider::thumbColourId, juce::Colour (0xff59c8ff));
+        bigMix.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 100)) + "% wet"; };
+        bigMix.setTooltip ("Dry / wet of the insert you last pointed at. Drag an LFO here to modulate it.");
+        bigMix.onValueChange = [this]
+        {
+            if (auto* i = selectedInsert())
+                i->mix = (float) bigMix.getValue();
+            for (auto& r : rows) r->syncMix();
+        };
+        addChildComponent (bigMix);
 
         if (isRackChain (chainId))
         {
@@ -196,7 +228,50 @@ public:
         }
         for (auto& r : rows)
             r->refresh();
+        selectInsert (selectedPosition);
         repaint();
+    }
+
+    InsertSlot* selectedInsert() const
+    {
+        auto* chain = owner.getProcessor().getChain (chainId);
+        if (chain == nullptr || selectedPosition < 0)
+            return nullptr;
+        auto* i = &chain->getInsert (selectedPosition);
+        return i->hasPlugin() || i->missingPluginXml != nullptr ? i : nullptr;
+    }
+
+    void selectInsert (int position)
+    {
+        auto* chain = owner.getProcessor().getChain (chainId);
+        if (chain != nullptr && position >= 0)
+        {
+            auto& candidate = chain->getInsert (position);
+            if (candidate.hasPlugin() || candidate.missingPluginXml != nullptr)
+                selectedPosition = position;
+        }
+        auto* i = selectedInsert();
+        if (i == nullptr)
+        {
+            // Fall back to the first filled insert, if any.
+            selectedPosition = -1;
+            if (chain != nullptr)
+                for (int p = 0; p < EffectChain::numInserts && i == nullptr; ++p)
+                    if (chain->getInsert (p).hasPlugin()) { selectedPosition = p; i = selectedInsert(); }
+        }
+        bigMix.setVisible (i != nullptr);
+        if (i != nullptr)
+        {
+            bigMix.attachModTarget (owner.getProcessor(), owner.getProcessor().getInsertMixId (i));
+            syncBigMix();
+        }
+        repaint (mixLabelArea);
+    }
+
+    void syncBigMix()
+    {
+        if (auto* i = selectedInsert(); i != nullptr && ! bigMix.isMouseButtonDown())
+            bigMix.setValue (i->mix.load(), juce::dontSendNotification);
     }
 
     void updateMeter()
@@ -205,6 +280,7 @@ public:
         const float level = isRackChain (chainId) ? engine.getSlot (chainId).getPeakLevel()
                           : chainId == masterChainId ? engine.getMasterPeak()
                                                      : engine.getBusPeak (chainId - busChainBase);
+        syncBigMix();   // follows changes made on the small knobs or by restore
         const float shown = juce::jmax (level, meter * 0.9f);
         if (std::abs (shown - meter) > 0.005f)
         {
@@ -223,6 +299,19 @@ public:
         g.setColour (RackLookAndFeel::panelText.withAlpha (0.7f));
         g.setFont (juce::FontOptions (9.5f, juce::Font::bold));
         g.drawText ("INSERTS", insertsArea.withY (insertsArea.getY() - 13).withHeight (12), juce::Justification::centredLeft);
+
+        if (auto* i = bigMix.isVisible() ? selectedInsert() : nullptr)
+        {
+            g.drawText ("MIX", mixLabelArea, juce::Justification::centredTop);
+            g.setColour (juce::Colour (0xff59c8ff).withAlpha (0.25f));
+            auto rowBounds = rows[(size_t) selectedPosition]->getBounds().toFloat();
+            g.drawRoundedRectangle (rowBounds.expanded (1.0f), 3.0f, 1.0f);
+        }
+        if (isRackChain (chainId) && pan.isVisible())
+        {
+            g.setColour (RackLookAndFeel::panelText.withAlpha (0.7f));
+            g.drawText ("PAN", panLabelArea, juce::Justification::centredTop);
+        }
 
         auto m = meterArea.toFloat();
         const int leds = 16;
@@ -251,14 +340,23 @@ public:
 
         if (isRackChain (chainId))
         {
-            pan.setBounds (r.removeFromTop (40).withSizeKeepingCentre (40, 40));
+            auto knobs = r.removeFromTop (54);
+            auto left = knobs.removeFromLeft (knobs.getWidth() / 2);
+            panLabelArea = left.removeFromBottom (12);
+            pan.setBounds (left.withSizeKeepingCentre (40, 40));
+            mixLabelArea = knobs.removeFromBottom (12);
+            bigMix.setBounds (knobs.withSizeKeepingCentre (42, 42));
             auto b = r.removeFromTop (22);
             mute.setBounds (b.removeFromLeft (b.getWidth() / 2).reduced (2, 0));
             solo.setBounds (b.reduced (2, 0));
             r.removeFromTop (6);
         }
         else
-            r.removeFromTop (68);
+        {
+            auto knobs = r.removeFromTop (82);
+            mixLabelArea = knobs.removeFromBottom (12);
+            bigMix.setBounds (knobs.withSizeKeepingCentre (48, 48));
+        }
 
         meterArea = r.removeFromRight (10).withTrimmedBottom (18);
         fader.setBounds (r);
@@ -276,9 +374,10 @@ private:
     std::vector<std::unique_ptr<InsertRow>> rows;
     juce::TextButton modeButton { "Series" }, mute { "M" }, solo { "S" };
     RackKnob fader { juce::Slider::LinearVertical, juce::Slider::TextBoxBelow };
-    RackKnob pan;
+    RackKnob pan, bigMix;
+    int selectedPosition = -1;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> muteAtt, soloAtt;
-    juce::Rectangle<int> lcdArea, insertsArea, meterArea;
+    juce::Rectangle<int> lcdArea, insertsArea, meterArea, mixLabelArea, panLabelArea;
     float meter = 0.0f;
 };
 
@@ -646,7 +745,6 @@ EffectsView::EffectsView (PatchedProcessor& p) : processor (p)
 EffectsView::~EffectsView()
 {
     processor.removeRackListener (this);
-    insertWindows.clear();
 }
 
 juce::Array<int> EffectsView::allChainIds() const
@@ -715,7 +813,8 @@ void EffectsView::timerCallback()
 
 void EffectsView::insertAboutToChange (InsertSlot* insert)
 {
-    insertWindows.erase (insert);
+    if (auto* windows = PluginWindows::forComponent (*this))
+        windows->close (insert->getPlugin());
 }
 
 void EffectsView::showInsertMenu (int chainId, int position, juce::Component& target)
@@ -783,20 +882,8 @@ void EffectsView::openInsertEditor (int chainId, int position)
     if (insert->getPlugin() == nullptr)
         return;
 
-    if (auto it = insertWindows.find (insert); it != insertWindows.end())
-    {
-        it->second->toFront (true);
-        return;
-    }
-
-    insertWindows[insert] = std::make_unique<PluginWindow> (*insert->getPlugin(), [this, insert]
-    {
-        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<EffectsView> (this), insert]
-        {
-            if (safe != nullptr)
-                safe->insertWindows.erase (insert);
-        });
-    });
+    if (auto* windows = PluginWindows::forComponent (*this))
+        windows->show (*insert->getPlugin());
 }
 
 //==============================================================================
@@ -852,7 +939,7 @@ void EffectsView::resized()
     for (auto* vp : { &mixerViewport, &flowViewport, &matrixViewport })
         vp->setBounds (r);
 
-    const int h = juce::jmax (420, mixerViewport.getMaximumVisibleHeight());
+    const int h = juce::jmax (440, mixerViewport.getMaximumVisibleHeight());
     int x = 0;
     for (auto& s : strips)
     {

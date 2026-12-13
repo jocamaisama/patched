@@ -21,6 +21,26 @@ juce::String describeParameter (PatchedProcessor& p, const juce::String& id)
 
         return "Rack " + juce::String (number > 0 ? number : slot + 1) + name + " " + what;
     }
+    int chainId = 0, position = 0;
+    if (p.findInsertForMixId (id, chainId, position))
+    {
+        juce::String where;
+        if (chainId < RackEngine::numSlots)
+        {
+            const int number = p.getRackOrder().indexOf (chainId) + 1;
+            where = "Rack " + juce::String (number > 0 ? number : chainId + 1);
+        }
+        else if (chainId == RackState::masterChainId)
+            where = "Master";
+        else
+            where = "Bus " + params::busName (chainId - RackState::busChainBase);
+
+        juce::String effect;
+        if (auto* chain = p.getChain (chainId))
+            if (auto* plugin = chain->getInsert (position).getPlugin())
+                effect = " (" + plugin->getName() + ")";
+        return where + " insert " + juce::String (position + 1) + effect + " Mix";
+    }
     if (auto* param = p.getParameters().getParameter (id))
         return param->getName (64);
     return id;

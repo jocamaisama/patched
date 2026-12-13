@@ -88,7 +88,7 @@ bool InsertSlot::process (juce::AudioBuffer<float>& stereo, int numSamples) noex
 
     runPlugin (stereo, numSamples);
 
-    const float wet = juce::jlimit (0.0f, 1.0f, mix.load (std::memory_order_relaxed));
+    const float wet = juce::jlimit (0.0f, 1.0f, (mixEffective != nullptr ? *mixEffective : mix).load (std::memory_order_relaxed));
     for (int ch = 0; ch < 2; ++ch)
     {
         auto* d = stereo.getWritePointer (ch);
@@ -110,7 +110,7 @@ bool InsertSlot::processInto (const juce::AudioBuffer<float>& source, juce::Audi
 
     runPlugin (source, numSamples);
 
-    const float wet = juce::jlimit (0.0f, 1.0f, mix.load (std::memory_order_relaxed));
+    const float wet = juce::jlimit (0.0f, 1.0f, (mixEffective != nullptr ? *mixEffective : mix).load (std::memory_order_relaxed));
     for (int ch = 0; ch < 2; ++ch)
     {
         auto* d = dest.getWritePointer (ch);

@@ -48,6 +48,21 @@ public:
             startTimerHz (20);
     }
 
+    /** For knobs that aren't host parameters (insert dry/wet): makes the knob an LFO
+        drop target and shows its mod rings, without a parameter attachment. */
+    void attachModTarget (PatchedProcessor& p, const juce::String& id)
+    {
+        if (id == parameterId && processor == &p)
+            return;
+        processor = &p;
+        parameterId = id;
+        target = id.isNotEmpty() ? p.getModulation().findTarget (id) : -1;
+        rings.clear();
+        if (target >= 0) startTimerHz (20);
+        else             stopTimer();
+        repaint();
+    }
+
     void mouseDrag (const juce::MouseEvent& e) override
     {
         const bool fine = e.mods.isShiftDown();
@@ -103,7 +118,7 @@ public:
             float r = radius;
             for (auto& ring : rings)
             {
-                const float half = 0.5f * std::abs (ring.depth);
+                const float half = std::abs (ring.depth);
                 juce::Path arc;
                 arc.addCentredArc (centre.x, centre.y, r, r, 0.0f, angle (base - half), angle (base + half), true);
                 g.setColour (lfoColour (ring.lfo).withAlpha (0.85f));
@@ -123,7 +138,7 @@ public:
             float x = track.getX() + 2.0f;
             for (auto& ring : rings)
             {
-                const float half = 0.5f * std::abs (ring.depth);
+                const float half = std::abs (ring.depth);
                 g.setColour (lfoColour (ring.lfo).withAlpha (0.85f));
                 g.fillRect (juce::Rectangle<float>::leftTopRightBottom (x, yFor (base + half), x + 3.0f, yFor (base - half)));
                 x += 4.0f;

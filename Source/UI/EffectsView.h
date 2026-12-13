@@ -68,7 +68,6 @@ private:
     std::unique_ptr<MatrixView> matrixView;
     juce::Viewport flowViewport, matrixViewport;
 
-    std::map<InsertSlot*, std::unique_ptr<PluginWindow>> insertWindows;
 
     juce::Component* draggedStrip = nullptr;
     int draggedSlot = -1, dragOffsetX = 0, stripDropIndex = -1;

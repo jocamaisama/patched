@@ -35,6 +35,25 @@ PatchedProcessor::PatchedProcessor()
     for (int b = 0; b < RackEngine::numBuses; ++b)
         engine.setBusReturnParam (b, modTarget (params::busReturnId (b)));
 
+    // Every insert's dry/wet can be modulated too.
+    {
+        juce::Array<int> chainIds;
+        for (int i = 0; i < RackEngine::numSlots; ++i) chainIds.add (i);
+        for (int b = 0; b < RackEngine::numBuses; ++b) chainIds.add (RackState::busChainBase + b);
+        chainIds.add (RackState::masterChainId);
+
+        for (auto chainId : chainIds)
+            for (int k = 0; k < EffectChain::numInserts; ++k)
+            {
+                auto& insert = getChain (chainId)->getSlot (k);
+                const auto id = "fx" + juce::String (chainId) + "_" + juce::String (k) + "_mix";
+                insertMixParams.push_back (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 1 }, "Mix",
+                                                                                        juce::NormalisableRange<float> (0.0f, 1.0f), 1.0f));
+                insert.mixEffective = modulation.addTarget (*insertMixParams.back(), &insert.mix);
+                insertMixIds[&insert] = id;
+            }
+    }
+
     for (int l = 0; l < ModulationEngine::numLfos; ++l)
     {
         ModulationEngine::LfoParams lp;
@@ -221,6 +240,31 @@ void PatchedProcessor::loadPluginIntoSlot (int slot, const juce::PluginDescripti
             installPlugin (slot, std::move (instance));
             if (onDone) onDone ({});
         });
+}
+
+juce::String PatchedProcessor::getInsertMixId (const InsertSlot* insert) const
+{
+    auto it = insertMixIds.find (insert);
+    return it != insertMixIds.end() ? it->second : juce::String();
+}
+
+bool PatchedProcessor::findInsertForMixId (const juce::String& id, int& chainId, int& position)
+{
+    if (! id.startsWith ("fx") || ! id.endsWith ("_mix"))
+        return false;
+    chainId = id.substring (2).getIntValue();
+    const int k = id.fromFirstOccurrenceOf ("_", false, false).getIntValue();
+    auto* chain = getChain (chainId);
+    if (chain == nullptr || ! juce::isPositiveAndBelow (k, EffectChain::numInserts))
+        return false;
+    auto* target = &chain->getSlot (k);
+    for (int p = 0; p < EffectChain::numInserts; ++p)
+        if (&chain->getInsert (p) == target)
+        {
+            position = p;
+            return true;
+        }
+    return false;
 }
 
 SamplerInstrument* PatchedProcessor::getSampler (int slot) const

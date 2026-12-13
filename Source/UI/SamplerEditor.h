@@ -61,9 +61,25 @@ private:
     void loadFile (const juce::File&);
     void updateModeControls();
 
+    /** Same feel as the rack knobs: direct drag, Shift for fine moves, double-click resets. */
+    struct FeelSlider : public juce::Slider
+    {
+        FeelSlider() : juce::Slider (RotaryHorizontalVerticalDrag, TextBoxBelow)
+        {
+            setMouseDragSensitivity (200);
+            setVelocityBasedMode (false);
+            setScrollWheelEnabled (true);
+        }
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            setMouseDragSensitivity (e.mods.isShiftDown() ? 1600 : 200);
+            juce::Slider::mouseDrag (e);
+        }
+    };
+
     struct Knob
     {
-        juce::Slider slider { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow };
+        FeelSlider slider;
         std::unique_ptr<juce::SliderParameterAttachment> attachment;
         juce::String caption;
     };
@@ -76,6 +92,7 @@ private:
     std::unique_ptr<juce::ComboBoxParameterAttachment> modeAttachment;
     std::vector<std::unique_ptr<Knob>> knobs;
     Knob* crossfadeKnob = nullptr;
+    Knob* bendKnob = nullptr;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String message;
     int lastChange = -1;

@@ -66,6 +66,7 @@ target_sources(Patched PRIVATE
     Source/UI/ModulationView.cpp
     Source/UI/PresetsView.cpp
     Source/UI/SamplerEditor.cpp
+    Source/UI/PluginWindows.cpp
     Source/UI/RackView.cpp
     Source/UI/EffectsView.cpp
     Source/UI/BrowserView.cpp

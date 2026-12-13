@@ -4,20 +4,10 @@
 #include "PluginProcessor.h"
 #include "KeyRangeStrip.h"
 #include "RackKnob.h"
+#include "PluginWindows.h"
 
 namespace patched
 {
-
-/** Window that shows a hosted plugin's own editor. */
-class PluginWindow : public juce::DocumentWindow
-{
-public:
-    PluginWindow (juce::AudioPluginInstance&, std::function<void()> onClose);
-    void closeButtonPressed() override   { if (onClose) onClose(); }
-
-private:
-    std::function<void()> onClose;
-};
 
 /** The round X in a rack's top-right corner. */
 class RemoveRackButton : public juce::Button
@@ -46,7 +36,7 @@ public:
     int getSlotIndex() const noexcept   { return index; }
 
     /** Called by the rack before the slot's plugin is replaced. */
-    void closePluginWindow()   { pluginWindow.reset(); }
+    void closePluginWindow();
     void refresh();
 
     static constexpr int preferredHeight = 168;
@@ -60,7 +50,7 @@ public:
 private:
     void timerCallback() override;
     void showLoadMenu();
-    void togglePluginWindow();
+    void showPluginWindow();
     void updateEnvelopeControls();
 
     bool isInterestedInFileDrag (const juce::StringArray&) override;
@@ -85,7 +75,6 @@ private:
     RemoveRackButton removeButton;
     KeyRangeStrip keyRange;
 
-    std::unique_ptr<PluginWindow> pluginWindow;
 
     juce::Rectangle<float> lcdArea, ledArea, cpuArea, envPanel;
     juce::String statusText;

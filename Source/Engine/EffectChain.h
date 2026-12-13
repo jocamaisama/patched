@@ -24,6 +24,8 @@ public:
 
     std::atomic<bool> bypassed { false };
     std::atomic<float> mix { 1.0f };   // 0 = dry, 1 = wet
+    /** Optional: the LFO-modulated mix to use instead of `mix` (set once at start-up). */
+    std::atomic<float>* mixEffective = nullptr;
 
     /** Saved data of an effect that could not be loaded here, kept for re-saving. */
     std::unique_ptr<juce::XmlElement> missingPluginXml;
@@ -63,6 +65,9 @@ public:
     /** Insert at display position i (0 = first in the chain). */
     InsertSlot& getInsert (int position) noexcept;
     const InsertSlot& getInsert (int position) const noexcept;
+
+    /** Insert by fixed slot index (doesn't change when inserts are reordered). */
+    InsertSlot& getSlot (int index) noexcept   { return *slots[(size_t) index]; }
 
     /** Message thread: moves the insert at `from` to position `to`. */
     void moveInsert (int from, int to);

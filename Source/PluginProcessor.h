@@ -53,6 +53,11 @@ public:
     /** Turns the slot into a sampler rack (if it isn't one) and loads the file into it.
         An empty file just makes an empty sampler rack. */
     void loadSampleIntoSlot (int slot, const juce::File&, LoadCallback onDone = {});
+
+    /** Modulation id of an insert's dry/wet ("fx<chain>_<slot>_mix"), empty if unknown. */
+    juce::String getInsertMixId (const InsertSlot*) const;
+    /** Which chain and display position an insert mix id refers to (for labels). */
+    bool findInsertForMixId (const juce::String& id, int& chainId, int& position);
     class SamplerInstrument* getSampler (int slot) const;
 
     std::unique_ptr<juce::XmlElement> createRackXml();
@@ -167,6 +172,11 @@ private:
     std::array<int, RackEngine::numSlots> loadGeneration {};
 
     juce::ListenerList<Listener> listeners;
+
+    // Insert dry/wet knobs as modulation targets. Not host parameters: they live outside
+    // the parameter tree, so they only exist for the LFOs to address.
+    std::vector<std::unique_ptr<juce::AudioParameterFloat>> insertMixParams;
+    std::map<const InsertSlot*, juce::String> insertMixIds;
 
     std::unique_ptr<PresetLibrary> presetLibrary;
     juce::String currentPresetPath;

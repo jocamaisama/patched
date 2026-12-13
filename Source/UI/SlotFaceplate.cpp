@@ -7,21 +7,6 @@ namespace patched
 {
 
 //==============================================================================
-PluginWindow::PluginWindow (juce::AudioPluginInstance& plugin, std::function<void()> closeFn)
-    : DocumentWindow (plugin.getName(), juce::Colours::black, DocumentWindow::closeButton),
-      onClose (std::move (closeFn))
-{
-    setUsingNativeTitleBar (true);
-
-    if (auto* editor = plugin.createEditorAndMakeActive())
-        setContentOwned (editor, true);
-
-    auto* editor = dynamic_cast<juce::AudioProcessorEditor*> (getContentComponent());
-    setResizable (editor != nullptr && editor->isResizable(), false);
-    centreWithSize (juce::jmax (200, getWidth()), juce::jmax (100, getHeight()));
-    setVisible (true);
-}
-
 //==============================================================================
 void RemoveRackButton::paintButton (juce::Graphics& g, bool over, bool down)
 {
@@ -79,7 +64,7 @@ SlotFaceplate::SlotFaceplate (PatchedProcessor& p, int slotIndex)
     clearButton.setTooltip ("Unload the plugin but keep this rack.");
 
     loadButton.onClick   = [this] { showLoadMenu(); };
-    editButton.onClick   = [this] { togglePluginWindow(); };
+    editButton.onClick   = [this] { showPluginWindow(); };
     clearButton.onClick  = [this] { processor.clearSlot (index); };
     envButton.onStateChange = [this] { updateEnvelopeControls(); };
     removeButton.onClick = [this]
@@ -103,10 +88,7 @@ SlotFaceplate::SlotFaceplate (PatchedProcessor& p, int slotIndex)
     startTimerHz (20);
 }
 
-SlotFaceplate::~SlotFaceplate()
-{
-    pluginWindow.reset();
-}
+SlotFaceplate::~SlotFaceplate() = default;
 
 void SlotFaceplate::updateEnvelopeControls()
 {
@@ -157,8 +139,9 @@ void SlotFaceplate::loadSample (const juce::File& f)
         if (safe != nullptr)
         {
             safe->statusText = error.isEmpty() ? juce::String() : "ERROR: " + error;
-            if (safe->pluginWindow != nullptr)   // retitle an open editor
-                safe->pluginWindow->setName (safe->processor.getEngine().getSlot (safe->index).getDisplayName());
+            if (auto* windows = PluginWindows::forComponent (*safe))   // retitle an open editor
+                if (auto* w = windows->find (safe->processor.getEngine().getSlot (safe->index).getPlugin()))
+                    w->setName (safe->processor.getEngine().getSlot (safe->index).getDisplayName());
             safe->refresh();
         }
     });
@@ -179,7 +162,7 @@ void SlotFaceplate::filesDropped (const juce::StringArray& files, int, int)
 void SlotFaceplate::mouseDoubleClick (const juce::MouseEvent& e)
 {
     if (showingSampler && envPanel.contains (e.position))
-        togglePluginWindow();
+        showPluginWindow();
 }
 
 void SlotFaceplate::timerCallback()
@@ -256,17 +239,17 @@ void SlotFaceplate::showLoadMenu()
         });
 }
 
-void SlotFaceplate::togglePluginWindow()
+void SlotFaceplate::showPluginWindow()
 {
-    if (pluginWindow != nullptr)
-    {
-        pluginWindow.reset();
-        return;
-    }
-
     if (auto* plugin = processor.getEngine().getSlot (index).getPlugin())
-        pluginWindow = std::make_unique<PluginWindow> (*plugin, [this] { juce::MessageManager::callAsync (
-            [safe = juce::Component::SafePointer<SlotFaceplate> (this)] { if (safe) safe->pluginWindow.reset(); }); });
+        if (auto* windows = PluginWindows::forComponent (*this))
+            windows->show (*plugin);
+}
+
+void SlotFaceplate::closePluginWindow()
+{
+    if (auto* windows = PluginWindows::forComponent (*this))
+        windows->close (processor.getEngine().getSlot (index).getPlugin());
 }
 
 //==============================================================================

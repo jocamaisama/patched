@@ -4,6 +4,7 @@
 #include "PluginProcessor.h"
 #include "RackLookAndFeel.h"
 #include "ModulationView.h"
+#include "PluginWindows.h"
 
 namespace patched
 {
@@ -21,7 +22,10 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
+    PluginWindows& getPluginWindows() noexcept   { return pluginWindows; }
+
 private:
+    PluginWindows pluginWindows;
     void timerCallback() override;
     void quickSave();
     void showPresetsTab (bool focusName);

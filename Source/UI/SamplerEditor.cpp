@@ -242,8 +242,9 @@ SamplerEditor::SamplerEditor (SamplerInstrument& s)
     addKnob (*sampler.sustain, "SUSTAIN");
     addKnob (*sampler.release, "RELEASE");
     addKnob (*sampler.rootNote, "ROOT");
-    addKnob (*sampler.transpose, "TRANSPOSE");
+    addKnob (*sampler.transpose, "SEMI");
     addKnob (*sampler.fineTune, "FINE");
+    bendKnob = addKnob (*sampler.bendRange, "BEND");
     crossfadeKnob = addKnob (*sampler.crossfadeMs, "CROSSFADE");
     addKnob (*sampler.velocityAmount, "VELOCITY");
     addKnob (*sampler.level, "LEVEL");
@@ -377,9 +378,9 @@ void SamplerEditor::resized()
     waveform.setBounds (r);
 
     // Four groups: envelope (5 knobs), pitch (3), loop (mode + crossfade), output (velocity, level).
-    const int unit = controls.getWidth() / 13;
+    const int unit = controls.getWidth() / 14;
     envArea   = controls.removeFromLeft (unit * 5).reduced (3, 0);
-    pitchArea = controls.removeFromLeft (unit * 3).reduced (3, 0);
+    pitchArea = controls.removeFromLeft (unit * 4).reduced (3, 0);
     loopArea  = controls.removeFromLeft (unit * 3).reduced (3, 0);
     outArea   = controls.reduced (3, 0);
 
@@ -391,14 +392,14 @@ void SamplerEditor::resized()
             k->slider.setBounds (inner.removeFromLeft (w).reduced (2, 0));
     };
     place (envArea,   { knobs[0].get(), knobs[1].get(), knobs[2].get(), knobs[3].get(), knobs[4].get() });
-    place (pitchArea, { knobs[5].get(), knobs[6].get(), knobs[7].get() });
+    place (pitchArea, { knobs[5].get(), knobs[6].get(), knobs[7].get(), bendKnob });
     {
         auto inner = loopArea.withTrimmedTop (34).reduced (8, 6);
         auto left = inner.removeFromLeft (inner.getWidth() / 2);
         modeBox.setBounds (left.withSizeKeepingCentre (left.getWidth() - 6, 28).translated (0, 4));
         crossfadeKnob->slider.setBounds (inner.reduced (2, 0));
     }
-    place (outArea,   { knobs[9].get(), knobs[10].get() });
+    place (outArea,   { knobs[10].get(), knobs[11].get() });
 }
 
 } // namespace patched

@@ -521,6 +521,18 @@ public:
             expectWithinAbsoluteError (countRisingCrossings (atRoot, 2400, 2400 + 4800), 22, 1);   // 220 Hz over 0.1 s
             auto octave = renderNotes (s, 69, 5, 5);
             expectWithinAbsoluteError (countRisingCrossings (octave, 2400, 2400 + 4800), 44, 1);
+
+            // Full pitch bend up with a 12 semitone range doubles the pitch.
+            *s.bendRange = 12;
+            juce::MidiBuffer bend;
+            bend.addEvent (juce::MidiMessage::pitchWheel (1, 16383), 0);
+            juce::AudioBuffer<float> scratch (2, block);
+            s.processBlock (scratch, bend);
+            auto bent = renderNotes (s, 57, 5, 5);
+            expectWithinAbsoluteError (countRisingCrossings (bent, 2400, 2400 + 4800), 44, 1);
+            juce::MidiBuffer centre;
+            centre.addEvent (juce::MidiMessage::pitchWheel (1, 8192), 0);
+            s.processBlock (scratch, centre);
         }
 
         beginTest ("Loop mode sustains past the end of the sample; one-shot ignores key up");

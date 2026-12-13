@@ -80,6 +80,7 @@ public:
     juce::AudioParameterFloat* crossfadeMs;
     juce::AudioParameterFloat* velocityAmount;   // 0..1
     juce::AudioParameterFloat* level;            // dB
+    juce::AudioParameterInt*   bendRange;        // semitones, each way
 
     //==============================================================================
     const juce::String getName() const override;
@@ -134,6 +135,7 @@ private:
     std::array<Voice, maxVoices> voices;
     juce::uint64 voiceCounter = 0;
     bool sustainDown = false;
+    double bendRatio = 1.0;   // from the pitch wheel
     std::array<bool, 128> sustainedNotes {};
     double hostRate = 44100.0;
 

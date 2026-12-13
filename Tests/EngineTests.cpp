@@ -1,0 +1,238 @@
+#include <juce_audio_processors/juce_audio_processors.h>
+#include "Engine/Ahdsr.h"
+#include "Engine/LayerRouter.h"
+#include "Engine/RackEngine.h"
+#include "State/RackState.h"
+
+using namespace patched;
+
+namespace
+{
+    /** Plain atomics standing in for the plugin's parameters. */
+    struct TestSlotValues
+    {
+        std::atomic<float> gainDb { 0 }, pan { 0 }, mute { 0 }, solo { 0 },
+                           keyLow { 0 }, keyHigh { 127 }, velLow { 1 }, velHigh { 127 },
+                           attack { 0.01f }, hold { 0 }, decay { 0.1f }, sustain { 1 }, release { 0.1f };
+
+        SlotParams bind()
+        {
+            return { &gainDb, &pan, &mute, &solo, &keyLow, &keyHigh, &velLow, &velHigh,
+                     &attack, &hold, &decay, &sustain, &release };
+        }
+    };
+
+    int countNoteOns (const juce::MidiBuffer& b)
+    {
+        int n = 0;
+        for (const auto m : b)
+            n += m.getMessage().isNoteOn() ? 1 : 0;
+        return n;
+    }
+}
+
+//==============================================================================
+struct AhdsrTests : juce::UnitTest
+{
+    AhdsrTests() : juce::UnitTest ("AHDSR envelope", "PATCHED") {}
+
+    void runTest() override
+    {
+        Ahdsr env;
+        env.setSampleRate (1000.0);
+        env.setParameters ({ 0.01f, 0.005f, 0.01f, 0.5f, 0.02f }); // 10 ms attack at 1 kHz = 10 samples
+
+        beginTest ("Idle until note on");
+        expectEquals (env.getNextSample(), 0.0f);
+        expect (! env.isActive());
+
+        beginTest ("Attack reaches full level, then holds");
+        env.noteOn();
+        for (int i = 0; i < 11; ++i) env.getNextSample(); // 10 steps of 0.1, plus one for rounding
+        expectWithinAbsoluteError (env.getLevel(), 1.0f, 1.0e-4f);
+        expect (env.getStage() == Ahdsr::Stage::hold);
+        for (int i = 0; i < 5; ++i) env.getNextSample();
+        expect (env.getStage() == Ahdsr::Stage::decay);
+
+        beginTest ("Decay settles at sustain");
+        for (int i = 0; i < 20; ++i) env.getNextSample();
+        expect (env.getStage() == Ahdsr::Stage::sustain);
+        expectWithinAbsoluteError (env.getLevel(), 0.5f, 1.0e-4f);
+
+        beginTest ("Release returns to idle");
+        env.noteOff();
+        for (int i = 0; i < 25; ++i) env.getNextSample();
+        expect (! env.isActive());
+        expectEquals (env.getLevel(), 0.0f);
+    }
+};
+
+//==============================================================================
+struct LayerRouterTests : juce::UnitTest
+{
+    LayerRouterTests() : juce::UnitTest ("Layer router", "PATCHED") {}
+
+    void runTest() override
+    {
+        constexpr LayerRouter::SlotMask slots013 = 0b1011;
+
+        beginTest ("Layer all sends a note to every eligible slot");
+        {
+            LayerRouter r;
+            expectEquals ((int) r.noteOn (1, 60, slots013, LayerMode::all), (int) slots013);
+            expectEquals ((int) r.noteOff (1, 60), (int) slots013);
+            expectEquals ((int) r.noteOff (1, 60), 0);
+        }
+
+        beginTest ("Round robin cycles through eligible slots");
+        {
+            LayerRouter r;
+            expectEquals ((int) r.noteOn (1, 60, slots013, LayerMode::roundRobin), 0b0001);
+            expectEquals ((int) r.noteOn (1, 61, slots013, LayerMode::roundRobin), 0b0010);
+            expectEquals ((int) r.noteOn (1, 62, slots013, LayerMode::roundRobin), 0b1000);
+            expectEquals ((int) r.noteOn (1, 63, slots013, LayerMode::roundRobin), 0b0001);
+        }
+
+        beginTest ("Note-off goes to the slot that played the note");
+        {
+            LayerRouter r;
+            r.noteOn (1, 60, slots013, LayerMode::roundRobin);
+            r.noteOn (1, 64, slots013, LayerMode::roundRobin);
+            expectEquals ((int) r.noteOff (1, 64), 0b0010);
+            expectEquals ((int) r.noteOff (1, 60), 0b0001);
+        }
+
+        beginTest ("Random picks exactly one eligible slot");
+        {
+            LayerRouter r;
+            r.setRandomSeed (42);
+            for (int i = 0; i < 100; ++i)
+            {
+                const auto m = r.noteOn (1, i, slots013, LayerMode::random);
+                expect (m != 0 && (m & ~slots013) == 0 && (m & (m - 1)) == 0);
+            }
+        }
+
+        beginTest ("No eligible slots, no owners");
+        {
+            LayerRouter r;
+            expectEquals ((int) r.noteOn (1, 60, 0, LayerMode::all), 0);
+            expectEquals ((int) r.allOwners(), 0);
+        }
+    }
+};
+
+//==============================================================================
+struct RackRoutingTests : juce::UnitTest
+{
+    RackRoutingTests() : juce::UnitTest ("Rack routing: splits and velocity layers", "PATCHED") {}
+
+    void runTest() override
+    {
+        std::array<TestSlotValues, RackEngine::numSlots> values;
+        RackEngine engine;
+        for (int i = 0; i < RackEngine::numSlots; ++i)
+            engine.setParams (i, values[(size_t) i].bind());
+
+        // Slot 1: bass below middle C. Slot 2: everything from middle C up, soft notes.
+        // Slot 3: everything from middle C up, hard notes.
+        values[0].keyHigh = 59;
+        values[1].keyLow = 60;  values[1].velHigh = 80;
+        values[2].keyLow = 60;  values[2].velLow = 81;
+        for (int i = 0; i < 3; ++i)
+            engine.getSlot (i).setOccupiedForTesting (true);
+
+        beginTest ("Keyboard split");
+        {
+            juce::MidiBuffer in;
+            in.addEvent (juce::MidiMessage::noteOn (1, 40, (juce::uint8) 100), 0);
+            engine.routeMidi (in);
+            expectEquals (countNoteOns (engine.getRoutedMidi (0)), 1);
+            expectEquals (countNoteOns (engine.getRoutedMidi (1)), 0);
+            expectEquals (countNoteOns (engine.getRoutedMidi (2)), 0);
+        }
+
+        beginTest ("Velocity layers");
+        {
+            juce::MidiBuffer in;
+            in.addEvent (juce::MidiMessage::noteOn (1, 72, (juce::uint8) 50), 0);
+            in.addEvent (juce::MidiMessage::noteOn (1, 74, (juce::uint8) 120), 10);
+            engine.routeMidi (in);
+            expectEquals (countNoteOns (engine.getRoutedMidi (1)), 1);
+            expectEquals (countNoteOns (engine.getRoutedMidi (2)), 1);
+        }
+
+        beginTest ("Empty slots receive no notes");
+        {
+            juce::MidiBuffer in;
+            in.addEvent (juce::MidiMessage::noteOn (1, 72, (juce::uint8) 50), 0);
+            engine.routeMidi (in);
+            for (int i = 3; i < RackEngine::numSlots; ++i)
+                expectEquals (countNoteOns (engine.getRoutedMidi (i)), 0);
+        }
+
+        beginTest ("Controllers reach every slot");
+        {
+            juce::MidiBuffer in;
+            in.addEvent (juce::MidiMessage::controllerEvent (1, 1, 64), 0);
+            engine.routeMidi (in);
+            for (int i = 0; i < RackEngine::numSlots; ++i)
+                expectEquals (engine.getRoutedMidi (i).getNumEvents(), 1);
+        }
+    }
+};
+
+//==============================================================================
+struct RackStateTests : juce::UnitTest
+{
+    RackStateTests() : juce::UnitTest ("Rack state", "PATCHED") {}
+
+    void runTest() override
+    {
+        beginTest ("Saved slot XML parses back");
+        juce::PluginDescription d;
+        d.name = "Test Synth";
+        d.pluginFormatName = "VST3";
+        d.fileOrIdentifier = "/Library/Audio/Plug-Ins/VST3/TestSynth.vst3";
+        d.uniqueId = 1234;
+        d.isInstrument = true;
+
+        juce::MemoryBlock state ("hello", 5);
+
+        juce::XmlElement slots ("SLOTS");
+        auto* slot = slots.createNewChildElement ("SLOT");
+        slot->setAttribute ("index", 3);
+        slot->setAttribute ("name", d.name);
+        slot->addChildElement (d.createXml().release());
+        slot->createNewChildElement ("STATE")->addTextElement (state.toBase64Encoding());
+
+        auto parsed = RackState::parseSlotsXml (slots);
+        expectEquals ((int) parsed.size(), 1);
+        expectEquals (parsed[0].index, 3);
+        expectEquals (parsed[0].description.name, d.name);
+        expect (parsed[0].pluginState == state);
+
+        beginTest ("A missing plugin survives a save");
+        std::array<TestSlotValues, RackEngine::numSlots> values;
+        RackEngine engine;
+        for (int i = 0; i < RackEngine::numSlots; ++i)
+            engine.setParams (i, values[(size_t) i].bind());
+
+        engine.getSlot (3).missingPluginXml = std::move (parsed[0].originalXml);
+        auto saved = RackState::createSlotsXml (engine);
+        auto reparsed = RackState::parseSlotsXml (*saved);
+        expectEquals ((int) reparsed.size(), 1);
+        expectEquals (reparsed[0].description.fileOrIdentifier, d.fileOrIdentifier);
+        expect (reparsed[0].pluginState == state);
+
+        beginTest ("Invalid slots are skipped");
+        juce::XmlElement bad ("SLOTS");
+        bad.createNewChildElement ("SLOT")->setAttribute ("index", 99);
+        expectEquals ((int) RackState::parseSlotsXml (bad).size(), 0);
+    }
+};
+
+static AhdsrTests ahdsrTests;
+static LayerRouterTests layerRouterTests;
+static RackRoutingTests rackRoutingTests;
+static RackStateTests rackStateTests;

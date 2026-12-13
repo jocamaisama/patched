@@ -1,0 +1,63 @@
+#pragma once
+
+#include <functional>
+#include <optional>
+#include <juce_audio_processors/juce_audio_processors.h>
+
+namespace patched
+{
+
+/** Finds, lists and creates third-party plugins.
+
+    Phase 0 scans on a background thread inside this process, with JUCE's
+    "dead man's pedal": if a plugin crashes the scan, it is blocklisted on the
+    next run instead of crashing again. Phase 1 moves scanning into a separate
+    child process so a crash never reaches the DAW at all.
+*/
+class PluginHost : private juce::ChangeListener
+{
+public:
+    PluginHost();
+    ~PluginHost() override;
+
+    juce::AudioPluginFormatManager& getFormatManager() noexcept   { return formatManager; }
+    juce::KnownPluginList& getKnownPlugins() noexcept             { return knownPlugins; }
+
+    /** Instruments first, then effects, each sorted by name. */
+    juce::Array<juce::PluginDescription> getInstruments() const;
+    juce::Array<juce::PluginDescription> getEffects() const;
+
+    std::optional<juce::PluginDescription> findByIdentifier (const juce::String& identifierString) const;
+
+    //==============================================================================
+    using ProgressCallback = std::function<void (const juce::String& currentPlugin, float progress)>;
+    using DoneCallback     = std::function<void (int numFound)>;
+
+    /** Scans the default VST3 folders on a background thread. Callbacks arrive on the message thread. */
+    void startScan (ProgressCallback onProgress, DoneCallback onDone);
+    bool isScanning() const noexcept;
+    void cancelScan();
+
+    //==============================================================================
+    using CreateCallback = std::function<void (std::unique_ptr<juce::AudioPluginInstance>, const juce::String& error)>;
+
+    /** Creates a plugin without blocking the message thread for formats that allow it. */
+    void createInstance (const juce::PluginDescription&, double sampleRate, int blockSize, CreateCallback);
+
+    static juce::File getDataDirectory();
+
+private:
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    void loadKnownPluginList();
+    void saveKnownPluginList();
+
+    class ScanThread;
+
+    juce::AudioPluginFormatManager formatManager;
+    juce::KnownPluginList knownPlugins;
+    std::unique_ptr<ScanThread> scanThread;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginHost)
+};
+
+} // namespace patched

@@ -5,7 +5,10 @@ namespace patched
 
 bool SlotParams::isComplete() const noexcept
 {
-    for (auto* p : { gainDb, pan, mute, solo, keyLow, keyHigh, envOn, attack, release })
+    for (auto* p : { gainDb, pan, mute, solo, keyLow, keyHigh, envOn, attack, release, toMaster })
+        if (p == nullptr)
+            return false;
+    for (auto* p : sends)
         if (p == nullptr)
             return false;
     return true;
@@ -37,8 +40,6 @@ void Slot::prepare (double newSampleRate, int maximumBlockSize)
     sustainPedalDown = false;
     gateOffPending = false;
 
-    leftGain.reset (sampleRate, 0.02);
-    rightGain.reset (sampleRate, 0.02);
 
     const juce::SpinLock::ScopedLockType lock (audioLock);
 
@@ -172,15 +173,15 @@ void Slot::updateEnvelopeGate (const juce::MidiMessage& m) noexcept
     }
 }
 
-void Slot::render (juce::MidiBuffer& routedMidi, juce::AudioBuffer<float>& output, bool anySoloed) noexcept
+void Slot::render (juce::MidiBuffer& routedMidi, juce::AudioBuffer<float>& output, bool& rendered) noexcept
 {
+    rendered = false;
     const juce::SpinLock::ScopedTryLockType lock (audioLock);
 
     const int numSamples = output.getNumSamples();
 
     if (! lock.isLocked() || plugin == nullptr || numSamples > scratch.getNumSamples())
     {
-        peak.store (0.0f, std::memory_order_relaxed);
         cpuLoad.store (0.0f, std::memory_order_relaxed);
         return;
     }
@@ -243,40 +244,11 @@ void Slot::render (juce::MidiBuffer& routedMidi, juce::AudioBuffer<float>& outpu
     envelope.applyTo (block, position, numSamples - position);
     }
 
+    // Hand the pre-fader stereo signal to the channel strip.
     const int numOut = juce::jmin (block.getNumChannels(), juce::jmax (1, plugin->getTotalNumOutputChannels()));
-    float blockPeak = 0.0f;
-    for (int ch = 0; ch < numOut; ++ch)
-        blockPeak = juce::jmax (blockPeak, block.getMagnitude (ch, 0, numSamples));
-    peak.store (blockPeak, std::memory_order_relaxed);
-
-    if (! isAudible (anySoloed) || output.getNumChannels() == 0)
-        return;
-
-    // Equal-power pan, normalised so the centre position is unity gain.
-    const float gain = juce::Decibels::decibelsToGain (params.gainDb->load(), -60.0f);
-    const float angle = (juce::jlimit (-1.0f, 1.0f, params.pan->load()) + 1.0f) * juce::MathConstants<float>::pi * 0.25f;
-    leftGain.setTargetValue  (gain * std::cos (angle) * juce::MathConstants<float>::sqrt2);
-    rightGain.setTargetValue (gain * std::sin (angle) * juce::MathConstants<float>::sqrt2);
-
-    const float* srcL = block.getReadPointer (0);
-    const float* srcR = block.getReadPointer (numOut > 1 ? 1 : 0);
-    float* dstL = output.getWritePointer (0);
-    float* dstR = output.getWritePointer (output.getNumChannels() > 1 ? 1 : 0);
-    const bool monoOut = output.getNumChannels() == 1;
-
-    for (int i = 0; i < numSamples; ++i)
-    {
-        const float l = srcL[i] * leftGain.getNextValue();
-        const float r = srcR[i] * rightGain.getNextValue();
-
-        if (monoOut)
-            dstL[i] += 0.5f * (l + r);
-        else
-        {
-            dstL[i] += l;
-            dstR[i] += r;
-        }
-    }
+    output.copyFrom (0, 0, block, 0, 0, numSamples);
+    output.copyFrom (1, 0, block, numOut > 1 ? 1 : 0, 0, numSamples);
+    rendered = true;
 }
 
 } // namespace patched

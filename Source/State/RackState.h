@@ -41,6 +41,35 @@ namespace RackState
 
     /** Parses <SLOTS>. Invalid entries are skipped. */
     std::vector<SlotToRestore> parseSlotsXml (const juce::XmlElement& slotsXml);
+
+    //==============================================================================
+    // Effect chains: <CHAIN id=".." parallel="0|1"><INSERT pos="0" slot="3" bypass="0" mix="1">
+    // <PLUGIN/><STATE/></INSERT>...</CHAIN>. Positions are chain order; "slot" is unused on load.
+
+    /** Chain ids: 0..15 rack channels, 100 + bus for send buses, 200 for the master. */
+    inline constexpr int busChainBase = 100, masterChainId = 200;
+
+    std::unique_ptr<juce::XmlElement> createChainXml (int chainId, const EffectChain&);
+
+    struct InsertToRestore
+    {
+        int position = 0;
+        bool bypassed = false;
+        float mix = 1.0f;
+        bool hasPlugin = false;
+        juce::PluginDescription description;
+        juce::MemoryBlock pluginState;
+        std::unique_ptr<juce::XmlElement> originalXml;
+    };
+
+    struct ChainToRestore
+    {
+        int chainId = -1;
+        bool parallel = false;
+        std::vector<InsertToRestore> inserts;
+    };
+
+    ChainToRestore parseChainXml (const juce::XmlElement& chainXml);
 }
 
 } // namespace patched

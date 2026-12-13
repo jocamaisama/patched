@@ -1,6 +1,6 @@
 #include "PluginEditor.h"
 #include "BrowserView.h"
-#include "MixerView.h"
+#include "EffectsView.h"
 #include "RackView.h"
 #include "Parameters.h"
 
@@ -30,8 +30,7 @@ PatchedEditor::PatchedEditor (PatchedProcessor& p)
 
     const auto tabColour = juce::Colour (0xff1f2024);
     tabs.addTab ("Rack",       tabColour, new RackView (p), true);
-    tabs.addTab ("Mixer",      tabColour, new MixerView (p), true);
-    tabs.addTab ("Effects",    tabColour, new ComingSoon ("EFFECTS + SENDS: COMING IN BUILD 3"), true);
+    tabs.addTab ("Effects",    tabColour, new EffectsView (p), true);
     tabs.addTab ("Modulation", tabColour, new ComingSoon ("LFOS: COMING IN BUILD 4"), true);
     tabs.addTab ("Presets",    tabColour, new ComingSoon ("PRESET LIBRARY: COMING IN BUILD 5"), true);
     tabs.addTab ("Plugin Scanner", tabColour, new BrowserView (p), true);

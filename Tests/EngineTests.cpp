@@ -13,11 +13,13 @@ namespace
     struct TestSlotValues
     {
         std::atomic<float> gainDb { 0 }, pan { 0 }, mute { 0 }, solo { 0 },
-                           keyLow { 0 }, keyHigh { 127 }, envOn { 0 }, attack { 0.01f }, release { 0.1f };
+                           keyLow { 0 }, keyHigh { 127 }, envOn { 0 }, attack { 0.01f }, release { 0.1f },
+                           toMaster { 1 }, sA { -60 }, sB { -60 }, sC { -60 }, sD { -60 };
 
         SlotParams bind()
         {
-            return { &gainDb, &pan, &mute, &solo, &keyLow, &keyHigh, &envOn, &attack, &release };
+            return { &gainDb, &pan, &mute, &solo, &keyLow, &keyHigh, &envOn, &attack, &release,
+                     &toMaster, { &sA, &sB, &sC, &sD } };
         }
     };
 
@@ -265,7 +267,44 @@ struct GainLawTests : juce::UnitTest
     }
 };
 
+//==============================================================================
+struct EffectChainTests : juce::UnitTest
+{
+    EffectChainTests() : juce::UnitTest ("Effect chain order", "PATCHED") {}
+
+    void runTest() override
+    {
+        EffectChain chain;
+        std::array<InsertSlot*, EffectChain::numInserts> original;
+        for (int i = 0; i < EffectChain::numInserts; ++i)
+            original[(size_t) i] = &chain.getInsert (i);
+
+        beginTest ("Move right");
+        chain.moveInsert (0, 3);   // A B C D -> B C D A
+        expect (&chain.getInsert (0) == original[1]);
+        expect (&chain.getInsert (2) == original[3]);
+        expect (&chain.getInsert (3) == original[0]);
+        expect (&chain.getInsert (4) == original[4]);
+
+        beginTest ("Move left");
+        chain.moveInsert (3, 0);   // back to A B C D
+        for (int i = 0; i < EffectChain::numInserts; ++i)
+            expect (&chain.getInsert (i) == original[(size_t) i]);
+
+        beginTest ("Empty chain leaves audio untouched");
+        chain.prepare (44100.0, 64);
+        juce::AudioBuffer<float> b (2, 64);
+        for (int i = 0; i < 64; ++i) { b.setSample (0, i, 0.5f); b.setSample (1, i, -0.25f); }
+        chain.process (b, 64);
+        expectEquals (b.getSample (0, 10), 0.5f);
+        chain.parallel = true;
+        chain.process (b, 64);
+        expectEquals (b.getSample (1, 10), -0.25f);
+    }
+};
+
 static AhdsrTests ahdsrTests;
+static EffectChainTests effectChainTests;
 static GainLawTests gainLawTests;
 static LayerRouterTests layerRouterTests;
 static RackRoutingTests rackRoutingTests;

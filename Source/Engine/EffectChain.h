@@ -1,0 +1,83 @@
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <memory>
+#include <juce_audio_processors/juce_audio_processors.h>
+
+namespace patched
+{
+
+/** One insert position: a hosted effect plugin with bypass and dry/wet. */
+class InsertSlot
+{
+public:
+    InsertSlot() = default;
+
+    void prepare (double sampleRate, int maxBlockSize);
+    void releaseResources();
+
+    /** Message thread. Returns the previous plugin so it is destroyed outside the audio lock. */
+    std::unique_ptr<juce::AudioPluginInstance> setPlugin (std::unique_ptr<juce::AudioPluginInstance>);
+    juce::AudioPluginInstance* getPlugin() const noexcept   { return plugin.get(); }
+    bool hasPlugin() const noexcept                         { return occupied.load (std::memory_order_acquire); }
+
+    std::atomic<bool> bypassed { false };
+    std::atomic<float> mix { 1.0f };   // 0 = dry, 1 = wet
+
+    /** Saved data of an effect that could not be loaded here, kept for re-saving. */
+    std::unique_ptr<juce::XmlElement> missingPluginXml;
+
+    /** Processes stereo audio in place (wet/dry applied). Returns false if nothing ran. */
+    bool process (juce::AudioBuffer<float>& stereo, int numSamples) noexcept;
+
+    /** Processes `source` into `dest` (fully wet if mix is 1), for parallel chains. */
+    bool processInto (const juce::AudioBuffer<float>& source, juce::AudioBuffer<float>& dest, int numSamples) noexcept;
+
+private:
+    bool runPlugin (const juce::AudioBuffer<float>& in, int numSamples) noexcept;
+
+    std::unique_ptr<juce::AudioPluginInstance> plugin;
+    juce::AudioBuffer<float> scratch;
+    juce::MidiBuffer emptyMidi;
+    juce::SpinLock audioLock;
+    std::atomic<bool> occupied { false };
+    double sampleRate = 44100.0;
+    int maxBlockSize = 512;
+};
+
+/** Ten inserts in a row, run in series (one after another) or in parallel
+    (each fed the same input, results averaged). The order is changeable. */
+class EffectChain
+{
+public:
+    static constexpr int numInserts = 10;
+
+    EffectChain();
+
+    void prepare (double sampleRate, int maxBlockSize);
+    void releaseResources();
+
+    void process (juce::AudioBuffer<float>& stereo, int numSamples) noexcept;
+
+    /** Insert at display position i (0 = first in the chain). */
+    InsertSlot& getInsert (int position) noexcept;
+    const InsertSlot& getInsert (int position) const noexcept;
+
+    /** Message thread: moves the insert at `from` to position `to`. */
+    void moveInsert (int from, int to);
+
+    /** Message thread, with the chain empty: positions go back to slot order. */
+    void resetOrder()   { for (int i = 0; i < numInserts; ++i) order[(size_t) i].store (i); }
+
+    std::atomic<bool> parallel { false };
+
+    bool hasAnyEffect() const noexcept;
+
+private:
+    std::array<std::unique_ptr<InsertSlot>, numInserts> slots;
+    std::array<std::atomic<int>, numInserts> order;   // position -> slot index
+    juce::AudioBuffer<float> dry, acc, tmp;
+};
+
+} // namespace patched

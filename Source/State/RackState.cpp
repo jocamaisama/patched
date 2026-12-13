@@ -62,4 +62,75 @@ std::vector<SlotToRestore> parseSlotsXml (const juce::XmlElement& slotsXml)
     return result;
 }
 
+static void addPluginXml (juce::XmlElement& parent, juce::AudioPluginInstance& plugin)
+{
+    parent.setAttribute ("name", plugin.getName());
+    parent.addChildElement (plugin.getPluginDescription().createXml().release());
+    juce::MemoryBlock state;
+    plugin.getStateInformation (state);
+    parent.createNewChildElement ("STATE")->addTextElement (state.toBase64Encoding());
+}
+
+std::unique_ptr<juce::XmlElement> createChainXml (int chainId, const EffectChain& chain)
+{
+    auto xml = std::make_unique<juce::XmlElement> ("CHAIN");
+    xml->setAttribute ("id", chainId);
+    xml->setAttribute ("parallel", chain.parallel.load() ? 1 : 0);
+
+    for (int pos = 0; pos < EffectChain::numInserts; ++pos)
+    {
+        const auto& insert = chain.getInsert (pos);
+
+        if (insert.getPlugin() == nullptr && insert.missingPluginXml == nullptr)
+            continue;
+
+        juce::XmlElement* ix = nullptr;
+        if (insert.getPlugin() == nullptr)
+        {
+            ix = new juce::XmlElement (*insert.missingPluginXml);
+        }
+        else
+        {
+            ix = new juce::XmlElement ("INSERT");
+            addPluginXml (*ix, *insert.getPlugin());
+        }
+
+        ix->setAttribute ("pos", pos);
+        ix->setAttribute ("bypass", insert.bypassed.load() ? 1 : 0);
+        ix->setAttribute ("mix", (double) insert.mix.load());
+        xml->addChildElement (ix);
+    }
+
+    return xml;
+}
+
+ChainToRestore parseChainXml (const juce::XmlElement& chainXml)
+{
+    ChainToRestore chain;
+    chain.chainId = chainXml.getIntAttribute ("id", -1);
+    chain.parallel = chainXml.getIntAttribute ("parallel") != 0;
+
+    for (auto* ix : chainXml.getChildWithTagNameIterator ("INSERT"))
+    {
+        InsertToRestore entry;
+        entry.position = ix->getIntAttribute ("pos", -1);
+        if (! juce::isPositiveAndBelow (entry.position, EffectChain::numInserts))
+            continue;
+
+        entry.bypassed = ix->getIntAttribute ("bypass") != 0;
+        entry.mix = (float) ix->getDoubleAttribute ("mix", 1.0);
+
+        if (auto* pluginXml = ix->getChildByName ("PLUGIN"))
+            entry.hasPlugin = entry.description.loadFromXml (*pluginXml);
+
+        if (auto* stateXml = ix->getChildByName ("STATE"))
+            entry.pluginState.fromBase64Encoding (stateXml->getAllSubText());
+
+        entry.originalXml = std::make_unique<juce::XmlElement> (*ix);
+        chain.inserts.push_back (std::move (entry));
+    }
+
+    return chain;
+}
+
 } // namespace patched::RackState

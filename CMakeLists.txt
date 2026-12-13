@@ -30,6 +30,7 @@ set(PATCHED_ENGINE_SOURCES
     Source/Engine/Ahdsr.cpp
     Source/Engine/LayerRouter.cpp
     Source/Engine/Slot.cpp
+    Source/Engine/EffectChain.cpp
     Source/Engine/RackEngine.cpp
     Source/Hosting/PluginHost.cpp
     Source/State/RackState.cpp)
@@ -59,7 +60,7 @@ target_sources(Patched PRIVATE
     Source/UI/RackLookAndFeel.cpp
     Source/UI/SlotFaceplate.cpp
     Source/UI/RackView.cpp
-    Source/UI/MixerView.cpp
+    Source/UI/EffectsView.cpp
     Source/UI/BrowserView.cpp
     Source/UI/KeyRangeStrip.cpp)
 

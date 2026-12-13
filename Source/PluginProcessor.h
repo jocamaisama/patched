@@ -2,6 +2,8 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
+#include <map>
+#include "State/RackState.h"
 #include "Engine/RackEngine.h"
 #include "Hosting/PluginHost.h"
 
@@ -66,6 +68,15 @@ public:
     void undoRemove();
     void moveRack (int slot, int newDisplayIndex);
 
+    //==============================================================================
+    // Effects. Chain ids: 0..15 rack channels, 100 + bus for buses A-D, 200 for the master.
+    EffectChain* getChain (int chainId) noexcept;
+    void loadEffect (int chainId, int position, const juce::PluginDescription&, LoadCallback onDone = {});
+    void clearEffect (int chainId, int position);
+    void clearChain (int chainId);
+    void moveEffect (int chainId, int from, int to);
+    void setChainParallel (int chainId, bool parallel);
+
     /** Resets a slot's parameters to their defaults. */
     void resetSlotParameters (int slot);
 
@@ -88,6 +99,9 @@ public:
         virtual void slotAboutToChange (int /*slot*/) {}
         virtual void slotChanged (int /*slot*/) {}
         virtual void rackListChanged() {}
+        /** Close the editor window of this insert before its plugin is replaced. */
+        virtual void insertAboutToChange (InsertSlot*) {}
+        virtual void effectsChanged (int /*chainId*/) {}
     };
 
     void addRackListener (Listener* l)  { listeners.add (l); }
@@ -124,6 +138,11 @@ private:
     juce::ListenerList<Listener> listeners;
 
     void setRackOrder (const juce::Array<int>&);
+    void installEffect (int chainId, InsertSlot&, std::unique_ptr<juce::AudioPluginInstance>);
+    void loadEffectInternal (int chainId, int position, const juce::PluginDescription&, juce::MemoryBlock state,
+                             std::unique_ptr<juce::XmlElement> fallbackXml, LoadCallback onDone);
+    void restoreChain (int targetChainId, const juce::XmlElement& chainXml);
+    std::map<InsertSlot*, int> insertGeneration;
     void scanIncomingMidi (const juce::MidiBuffer&) noexcept;
 
     struct RemovedRack
@@ -132,6 +151,7 @@ private:
         juce::String name;
         std::unique_ptr<juce::XmlElement> slotXml;
         juce::NamedValueSet parameterValues;
+        std::unique_ptr<juce::XmlElement> chainXml;
     };
     std::unique_ptr<RemovedRack> lastRemoved;
     int removalCount = 0;

@@ -15,6 +15,8 @@ PatchedProcessor::PatchedProcessor()
 
     engine.setEngineParams (parameters.getRawParameterValue (params::layerMode),
                             parameters.getRawParameterValue (params::masterGain));
+    for (int b = 0; b < RackEngine::numBuses; ++b)
+        engine.setBusReturnParam (b, parameters.getRawParameterValue (params::busReturnId (b)));
 
     uiMidiBlock.ensureSize (2048);
 }
@@ -23,7 +25,16 @@ PatchedProcessor::~PatchedProcessor()
 {
     // Hosted plugins are destroyed here, on the message thread, before the engine.
     for (int i = 0; i < RackEngine::numSlots; ++i)
+    {
         engine.getSlot (i).takePlugin();
+        for (int p = 0; p < EffectChain::numInserts; ++p)
+            engine.getInserts (i).getInsert (p).setPlugin (nullptr);
+    }
+    for (int b = 0; b < RackEngine::numBuses; ++b)
+        for (int p = 0; p < EffectChain::numInserts; ++p)
+            engine.getBusInserts (b).getInsert (p).setPlugin (nullptr);
+    for (int p = 0; p < EffectChain::numInserts; ++p)
+        engine.getMasterInserts().getInsert (p).setPlugin (nullptr);
 }
 
 //==============================================================================
@@ -170,6 +181,148 @@ void PatchedProcessor::clearSlot (int slot)
 }
 
 //==============================================================================
+EffectChain* PatchedProcessor::getChain (int chainId) noexcept
+{
+    if (juce::isPositiveAndBelow (chainId, RackEngine::numSlots))
+        return &engine.getInserts (chainId);
+    if (juce::isPositiveAndBelow (chainId - RackState::busChainBase, RackEngine::numBuses))
+        return &engine.getBusInserts (chainId - RackState::busChainBase);
+    if (chainId == RackState::masterChainId)
+        return &engine.getMasterInserts();
+    return nullptr;
+}
+
+void PatchedProcessor::installEffect (int chainId, InsertSlot& insert, std::unique_ptr<juce::AudioPluginInstance> plugin)
+{
+    JUCE_ASSERT_MESSAGE_THREAD
+    listeners.call ([&insert] (Listener& l) { l.insertAboutToChange (&insert); });
+
+    std::unique_ptr<juce::AudioPluginInstance> old;
+    {
+        const juce::ScopedLock sl (slotStructureLock);
+        old = insert.setPlugin (std::move (plugin));
+    }
+    old.reset();
+
+    listeners.call ([chainId] (Listener& l) { l.effectsChanged (chainId); });
+}
+
+void PatchedProcessor::loadEffect (int chainId, int position, const juce::PluginDescription& desc, LoadCallback onDone)
+{
+    loadEffectInternal (chainId, position, desc, {}, nullptr, std::move (onDone));
+}
+
+void PatchedProcessor::loadEffectInternal (int chainId, int position, const juce::PluginDescription& desc, juce::MemoryBlock state,
+                                           std::unique_ptr<juce::XmlElement> fallbackXml, LoadCallback onDone)
+{
+    auto* chain = getChain (chainId);
+    if (chain == nullptr || ! juce::isPositiveAndBelow (position, EffectChain::numInserts))
+        return;
+
+    auto* insert = &chain->getInsert (position);
+    const int generation = ++insertGeneration[insert];
+    const double sr = getSampleRate() > 0 ? getSampleRate() : 44100.0;
+    const int bs = getBlockSize() > 0 ? getBlockSize() : 512;
+    auto sharedFallback = std::shared_ptr<juce::XmlElement> (fallbackXml.release());
+
+    host.createInstance (desc, sr, bs,
+        [this, alive = std::weak_ptr<int> (lifetimeToken), chainId, insert, generation, state = std::move (state),
+         sharedFallback, onDone = std::move (onDone)]
+        (std::unique_ptr<juce::AudioPluginInstance> instance, const juce::String& error)
+        {
+            if (alive.expired() || generation != insertGeneration[insert])
+                return;
+
+            if (instance == nullptr)
+            {
+                if (sharedFallback != nullptr)
+                {
+                    installEffect (chainId, *insert, nullptr);
+                    insert->missingPluginXml = std::make_unique<juce::XmlElement> (*sharedFallback);
+                    listeners.call ([chainId] (Listener& l) { l.effectsChanged (chainId); });
+                }
+                if (onDone) onDone (error.isNotEmpty() ? error : juce::String ("Could not load effect"));
+                return;
+            }
+
+            if (state.getSize() > 0)
+                instance->setStateInformation (state.getData(), (int) state.getSize());
+
+            installEffect (chainId, *insert, std::move (instance));
+            if (onDone) onDone ({});
+        });
+}
+
+void PatchedProcessor::clearEffect (int chainId, int position)
+{
+    if (auto* chain = getChain (chainId))
+    {
+        auto& insert = chain->getInsert (position);
+        ++insertGeneration[&insert];
+        installEffect (chainId, insert, nullptr);
+        insert.missingPluginXml.reset();
+        insert.bypassed = false;
+        insert.mix = 1.0f;
+        listeners.call ([chainId] (Listener& l) { l.effectsChanged (chainId); });
+    }
+}
+
+void PatchedProcessor::clearChain (int chainId)
+{
+    if (auto* chain = getChain (chainId))
+    {
+        for (int p = 0; p < EffectChain::numInserts; ++p)
+            clearEffect (chainId, p);
+        chain->resetOrder();
+        chain->parallel = false;
+        listeners.call ([chainId] (Listener& l) { l.effectsChanged (chainId); });
+    }
+}
+
+void PatchedProcessor::moveEffect (int chainId, int from, int to)
+{
+    if (auto* chain = getChain (chainId))
+    {
+        chain->moveInsert (from, to);
+        listeners.call ([chainId] (Listener& l) { l.effectsChanged (chainId); });
+    }
+}
+
+void PatchedProcessor::setChainParallel (int chainId, bool parallel)
+{
+    if (auto* chain = getChain (chainId))
+    {
+        chain->parallel = parallel;
+        listeners.call ([chainId] (Listener& l) { l.effectsChanged (chainId); });
+    }
+}
+
+void PatchedProcessor::restoreChain (int targetChainId, const juce::XmlElement& chainXml)
+{
+    auto* chain = getChain (targetChainId);
+    if (chain == nullptr)
+        return;
+
+    auto parsed = RackState::parseChainXml (chainXml);
+    chain->parallel = parsed.parallel;
+
+    for (auto& entry : parsed.inserts)
+    {
+        auto& insert = chain->getInsert (entry.position);
+        insert.bypassed = entry.bypassed;
+        insert.mix = entry.mix;
+
+        if (entry.hasPlugin)
+            loadEffectInternal (targetChainId, entry.position, entry.description, std::move (entry.pluginState),
+                                std::move (entry.originalXml), {});
+        else
+            insert.missingPluginXml = std::move (entry.originalXml);
+    }
+
+    listeners.call ([targetChainId] (Listener& l) { l.effectsChanged (targetChainId); });
+}
+
+//==============================================================================
 static const juce::Identifier racksId ("RACKS"), orderId ("order");
 
 juce::Array<int> PatchedProcessor::getRackOrder() const
@@ -217,6 +370,7 @@ int PatchedProcessor::addRack()
         if (! order.contains (i))
         {
             clearSlot (i);
+            clearChain (i);
             resetSlotParameters (i);
             order.add (i);
             setRackOrder (order);
@@ -258,9 +412,15 @@ void PatchedProcessor::removeRack (int slot)
             if (ranged->getParameterID().startsWith (prefix))
                 removed->parameterValues.set (ranged->getParameterID(), ranged->getValue());
 
+    {
+        const juce::ScopedLock sl (slotStructureLock);
+        removed->chainXml = RackState::createChainXml (slot, engine.getInserts (slot));
+    }
+
     lastRemoved = std::move (removed);
     ++removalCount;
 
+    clearChain (slot);
     clearSlot (slot);
     resetSlotParameters (slot);
     order.removeFirstMatchingValue (slot);
@@ -307,6 +467,12 @@ void PatchedProcessor::undoRemove()
     order.insert (juce::jlimit (0, order.size(), removed->displayIndex), slot);
     setRackOrder (order);
 
+    if (removed->chainXml != nullptr)
+    {
+        clearChain (slot);
+        restoreChain (slot, *removed->chainXml);
+    }
+
     if (removed->slotXml != nullptr)
     {
         removed->slotXml->setAttribute ("index", slot);
@@ -339,6 +505,13 @@ std::unique_ptr<juce::XmlElement> PatchedProcessor::createRackXml()
 
     const juce::ScopedLock sl (slotStructureLock);
     root->addChildElement (RackState::createSlotsXml (engine).release());
+
+    auto* effects = root->createNewChildElement ("EFFECTS");
+    for (int i = 0; i < RackEngine::numSlots; ++i)
+        effects->addChildElement (RackState::createChainXml (i, engine.getInserts (i)).release());
+    for (int b = 0; b < RackEngine::numBuses; ++b)
+        effects->addChildElement (RackState::createChainXml (RackState::busChainBase + b, engine.getBusInserts (b)).release());
+    effects->addChildElement (RackState::createChainXml (RackState::masterChainId, engine.getMasterInserts()).release());
     return root;
 }
 
@@ -365,12 +538,22 @@ void PatchedProcessor::restoreRackXml (const juce::XmlElement& root)
         parameters.replaceState (juce::ValueTree::fromXml (*paramsXml));
 
     for (int i = 0; i < RackEngine::numSlots; ++i)
+    {
         clearSlot (i);
+        clearChain (i);
+    }
+    for (int b = 0; b < RackEngine::numBuses; ++b)
+        clearChain (RackState::busChainBase + b);
+    clearChain (RackState::masterChainId);
 
     if (auto* slotsXml = root.getChildByName ("SLOTS"))
         for (auto& entry : RackState::parseSlotsXml (*slotsXml))
             loadPluginIntoSlot (entry.index, entry.description, std::move (entry.pluginState),
                                 std::move (entry.originalXml), {});
+
+    if (auto* effects = root.getChildByName ("EFFECTS"))
+        for (auto* chainXml : effects->getChildWithTagNameIterator ("CHAIN"))
+            restoreChain (chainXml->getIntAttribute ("id", -1), *chainXml);
 
     listeners.call ([] (Listener& l) { l.rackListChanged(); });
 }

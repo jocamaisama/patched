@@ -24,6 +24,8 @@ struct SlotParams
     std::atomic<float>* envOn   = nullptr;   // 0 or 1: optional attack/release on top of the plugin's own
     std::atomic<float>* attack  = nullptr;   // seconds
     std::atomic<float>* release = nullptr;
+    std::atomic<float>* toMaster = nullptr;  // 0 or 1
+    std::array<std::atomic<float>*, 4> sends {};   // send levels in dB, to buses A-D
 
     bool isComplete() const noexcept;
 };
@@ -73,11 +75,15 @@ public:
     bool isAudible (bool anySoloed) const noexcept;
     bool isSoloed() const noexcept;
 
-    /** Renders the plugin with the routed MIDI and adds the result into output. */
-    void render (juce::MidiBuffer& routedMidi, juce::AudioBuffer<float>& output, bool anySoloed) noexcept;
+    /** Renders the plugin with the routed MIDI into a stereo pre-fader buffer (overwritten).
+        `rendered` is false when the slot made no sound this block. */
+    void render (juce::MidiBuffer& routedMidi, juce::AudioBuffer<float>& output, bool& rendered) noexcept;
 
-    /** Peak level of the last block, for meters. */
+    const SlotParams& getParams() const noexcept   { return params; }
+
+    /** Post-fader peak level of the last block, for meters (set by the engine). */
     float getPeakLevel() const noexcept    { return peak.load (std::memory_order_relaxed); }
+    void setPeakLevel (float v) noexcept   { peak.store (v, std::memory_order_relaxed); }
 
     /** Share of the real-time budget this slot used, 0..1 (smoothed). */
     float getCpuLoad() const noexcept      { return cpuLoad.load (std::memory_order_relaxed); }
@@ -102,7 +108,6 @@ private:
     bool gateOffPending = false;
     bool envelopeBypassed = true;
 
-    juce::SmoothedValue<float> leftGain, rightGain;
     std::atomic<float> peak { 0.0f };
     std::atomic<float> cpuLoad { 0.0f };
     std::atomic<bool> occupied { false };

@@ -15,6 +15,10 @@ inline juce::String slotId (int slotIndex, const char* name)
 inline constexpr const char* layerMode  = "layerMode";
 inline constexpr const char* masterGain = "masterGain";
 
+inline juce::String busName (int bus)          { return juce::String::charToString ((juce::juce_wchar) ('A' + bus)); }
+inline juce::String busReturnId (int bus)      { return "bus" + busName (bus) + "_return"; }
+inline const char* sendName (int bus)          { static const char* n[] = { "sendA", "sendB", "sendC", "sendD" }; return n[bus]; }
+
 inline constexpr float minGainDb = -60.0f;   // treated as silence
 inline constexpr float maxGainDb = 12.0f;
 
@@ -102,8 +106,19 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
         group->addChild (std::make_unique<AudioParameterFloat> (id ("release"), name ("Release"), timeRange (0.001f, 20.0f), 0.2f,
                                                                 AudioParameterFloatAttributes().withStringFromValueFunction (secondsToText)));
 
+        group->addChild (std::make_unique<AudioParameterBool>  (id ("toMaster"), name ("To Master"), true));
+        for (int b = 0; b < RackEngine::numBuses; ++b)
+            group->addChild (std::make_unique<AudioParameterFloat> (id (sendName (b)), name (("Send " + busName (b)).toRawUTF8()),
+                                                                    gainRange(), minGainDb,
+                                                                    AudioParameterFloatAttributes().withStringFromValueFunction (gainToText)));
+
         layout.add (std::move (group));
     }
+
+    for (int b = 0; b < RackEngine::numBuses; ++b)
+        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { busReturnId (b), 2 }, "Bus " + busName (b) + " Return",
+                                                           gainRange(), 0.0f,
+                                                           AudioParameterFloatAttributes().withStringFromValueFunction (gainToText)));
 
     return layout;
 }
@@ -122,6 +137,9 @@ inline SlotParams bindSlot (juce::AudioProcessorValueTreeState& state, int slotI
     p.envOn   = get ("envOn");
     p.attack  = get ("attack");
     p.release = get ("release");
+    p.toMaster = get ("toMaster");
+    for (int b = 0; b < RackEngine::numBuses; ++b)
+        p.sends[(size_t) b] = get (sendName (b));
     return p;
 }
 

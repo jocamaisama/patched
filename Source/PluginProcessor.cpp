@@ -67,10 +67,18 @@ PatchedProcessor::PatchedProcessor()
     }
 
     uiMidiBlock.ensureSize (2048);
+
+    // Knob, fader and button moves made in the UI become undo steps (see parameterGestureChanged).
+    for (auto* p : AudioProcessor::getParameters())
+        p->addListener (this);
 }
 
 PatchedProcessor::~PatchedProcessor()
 {
+    for (auto* p : AudioProcessor::getParameters())
+        p->removeListener (this);
+    undoManager.clearUndoHistory();
+
     // Hosted plugins are destroyed here, on the message thread, before the engine.
     for (int i = 0; i < RackEngine::numSlots; ++i)
     {
@@ -148,13 +156,20 @@ bool PatchedProcessor::scanIncomingMidi (const juce::MidiBuffer& midi) noexcept
 
 void PatchedProcessor::assignLfo (int lfo, const juce::String& parameterId)
 {
+    auto before = snapshotModulation();
     if (modulation.assign (lfo, parameterId, 0.5f) >= 0)
+    {
+        beginUndoStep ("Assign LFO");
+        recordModulationChange ("Assign LFO", std::move (before));
         listeners.call ([] (Listener& l) { l.modulationChanged(); });
+    }
 }
 
 void PatchedProcessor::removeModulation (int index)
 {
+    auto before = snapshotModulation();
     modulation.removeAssignment (index);
+    recordModulationChange ("Remove LFO", std::move (before));
     listeners.call ([] (Listener& l) { l.modulationChanged(); });
 }
 
@@ -182,6 +197,15 @@ void PatchedProcessor::installPlugin (int slot, std::unique_ptr<juce::AudioPlugi
 
     listeners.call ([slot] (Listener& l) { l.slotAboutToChange (slot); });
 
+    if (auto* sampler = dynamic_cast<SamplerInstrument*> (plugin.get()))
+    {
+        sampler->snapshotForUndo = [this, slot] { return snapshotSlot (slot); };
+        sampler->recordUndo = [this, slot] (const juce::String& name, std::unique_ptr<juce::XmlElement> before)
+        {
+            recordSamplerEdit (slot, name, std::move (before));
+        };
+    }
+
     std::unique_ptr<juce::AudioPluginInstance> old;
     {
         const juce::ScopedLock sl (slotStructureLock);
@@ -194,7 +218,7 @@ void PatchedProcessor::installPlugin (int slot, std::unique_ptr<juce::AudioPlugi
 
 void PatchedProcessor::loadPluginIntoSlot (int slot, const juce::PluginDescription& desc, LoadCallback onDone)
 {
-    loadPluginIntoSlot (slot, desc, {}, nullptr, std::move (onDone));
+    performSlotChange (slot, "Load " + desc.name, [&] { loadPluginIntoSlot (slot, desc, {}, nullptr, std::move (onDone)); });
 }
 
 void PatchedProcessor::loadPluginIntoSlot (int slot, const juce::PluginDescription& desc, juce::MemoryBlock state,
@@ -294,10 +318,13 @@ void PatchedProcessor::loadSampleIntoSlot (int slot, const juce::File& file, Loa
         if (onDone) onDone (error);
     };
 
-    if (getSampler (slot) != nullptr)
-        loadFile ({});
-    else
-        loadPluginIntoSlot (slot, SamplerInstrument::makeDescription(), std::move (loadFile));
+    performSlotChange (slot, file == juce::File() ? juce::String ("Add sampler") : "Load sample " + file.getFileName(), [&]
+    {
+        if (getSampler (slot) != nullptr)
+            loadFile ({});
+        else
+            loadPluginIntoSlot (slot, SamplerInstrument::makeDescription(), {}, nullptr, std::move (loadFile));
+    });
 }
 
 void PatchedProcessor::clearSlot (int slot)
@@ -337,7 +364,9 @@ void PatchedProcessor::installEffect (int chainId, InsertSlot& insert, std::uniq
 
 void PatchedProcessor::loadEffect (int chainId, int position, const juce::PluginDescription& desc, LoadCallback onDone)
 {
+    auto before = snapshotChain (chainId);
     loadEffectInternal (chainId, position, desc, {}, nullptr, std::move (onDone));
+    recordChainChange (chainId, "Load " + desc.name, std::move (before));
 }
 
 void PatchedProcessor::loadEffectInternal (int chainId, int position, const juce::PluginDescription& desc, juce::MemoryBlock state,
@@ -383,6 +412,13 @@ void PatchedProcessor::loadEffectInternal (int chainId, int position, const juce
 
 void PatchedProcessor::clearEffect (int chainId, int position)
 {
+    auto before = snapshotChain (chainId);
+    clearEffectInternal (chainId, position);
+    recordChainChange (chainId, "Remove effect", std::move (before));
+}
+
+void PatchedProcessor::clearEffectInternal (int chainId, int position)
+{
     if (auto* chain = getChain (chainId))
     {
         auto& insert = chain->getInsert (position);
@@ -400,7 +436,7 @@ void PatchedProcessor::clearChain (int chainId)
     if (auto* chain = getChain (chainId))
     {
         for (int p = 0; p < EffectChain::numInserts; ++p)
-            clearEffect (chainId, p);
+            clearEffectInternal (chainId, p);
         chain->resetOrder();
         chain->parallel = false;
         listeners.call ([chainId] (Listener& l) { l.effectsChanged (chainId); });
@@ -413,6 +449,9 @@ void PatchedProcessor::moveEffect (int chainId, int from, int to)
     {
         chain->moveInsert (from, to);
         listeners.call ([chainId] (Listener& l) { l.effectsChanged (chainId); });
+        recordAction ("Move effect",
+                      [this, chainId, from, to] { if (auto* c = getChain (chainId)) { c->moveInsert (to, from); listeners.call ([chainId] (Listener& l) { l.effectsChanged (chainId); }); } },
+                      [this, chainId, from, to] { if (auto* c = getChain (chainId)) { c->moveInsert (from, to); listeners.call ([chainId] (Listener& l) { l.effectsChanged (chainId); }); } });
     }
 }
 
@@ -420,8 +459,11 @@ void PatchedProcessor::setChainParallel (int chainId, bool parallel)
 {
     if (auto* chain = getChain (chainId))
     {
+        const bool was = chain->parallel.load();
         chain->parallel = parallel;
         listeners.call ([chainId] (Listener& l) { l.effectsChanged (chainId); });
+        auto set = [this, chainId] (bool v) { if (auto* c = getChain (chainId)) { c->parallel = v; listeners.call ([chainId] (Listener& l) { l.effectsChanged (chainId); }); } };
+        recordAction ("Series / parallel", [set, was] { set (was); }, [set, parallel] { set (parallel); });
     }
 }
 
@@ -500,8 +542,10 @@ int PatchedProcessor::addRack()
             clearSlot (i);
             clearChain (i);
             resetSlotParameters (i);
+            const auto before = order;
             order.add (i);
             setRackOrder (order);
+            recordAction ("Add rack", [this, before] { setRackOrder (before); }, [this, order] { setRackOrder (order); });
             return i;
         }
     }
@@ -518,20 +562,21 @@ void PatchedProcessor::resetSlotParameters (int slot)
                 ranged->setValueNotifyingHost (ranged->getDefaultValue());
 }
 
-void PatchedProcessor::removeRack (int slot)
+std::shared_ptr<PatchedProcessor::RemovedRack> PatchedProcessor::removeRackInternal (int slot)
 {
     auto order = getRackOrder();
     const int displayIndex = order.indexOf (slot);
     if (displayIndex < 0)
-        return;
+        return nullptr;
 
-    auto removed = std::make_unique<RemovedRack>();
+    auto removed = std::make_shared<RemovedRack>();
     removed->slot = slot;
     removed->displayIndex = displayIndex;
     removed->name = engine.getSlot (slot).getDisplayName();
     {
         const juce::ScopedLock sl (slotStructureLock);
         removed->slotXml = RackState::createSlotXml (engine.getSlot (slot));
+        removed->chainXml = RackState::createChainXml (slot, engine.getInserts (slot));
     }
 
     const auto prefix = params::slotId (slot, "");
@@ -540,20 +585,15 @@ void PatchedProcessor::removeRack (int slot)
             if (ranged->getParameterID().startsWith (prefix))
                 removed->parameterValues.set (ranged->getParameterID(), ranged->getValue());
 
-    {
-        const juce::ScopedLock sl (slotStructureLock);
-        removed->chainXml = RackState::createChainXml (slot, engine.getInserts (slot));
-    }
-
-    for (auto& [index, a] : modulation.getAssignments())
-        if (a.parameterId.startsWith (prefix))
+    // LFOs on this rack's knobs and on its inserts' dry/wet.
+    const auto fxPrefix = "fx" + juce::String (slot) + "_";
+    auto assignments = modulation.getAssignments();
+    for (auto it = assignments.rbegin(); it != assignments.rend(); ++it)
+        if (it->second.parameterId.startsWith (prefix) || it->second.parameterId.startsWith (fxPrefix))
         {
-            removed->modulations.push_back (a);
-            modulation.removeAssignment (index);
+            removed->modulations.push_back (it->second);
+            modulation.removeAssignment (it->first);
         }
-
-    lastRemoved = std::move (removed);
-    ++removalCount;
     listeners.call ([] (Listener& l) { l.modulationChanged(); });
 
     clearChain (slot);
@@ -561,6 +601,32 @@ void PatchedProcessor::removeRack (int slot)
     resetSlotParameters (slot);
     order.removeFirstMatchingValue (slot);
     setRackOrder (order);
+    return removed;
+}
+
+void PatchedProcessor::removeRack (int slot)
+{
+    auto removed = removeRackInternal (slot);
+    if (removed == nullptr)
+        return;
+
+    lastRemoved = removed;
+    ++removalCount;
+
+    auto currentSlot = std::make_shared<int> (slot);
+    recordAction ("Remove rack",
+                  [this, removed, currentSlot] { *currentSlot = restoreRemovedRack (*removed); },
+                  [this, removed, currentSlot]
+                  {
+                      if (auto again = removeRackInternal (*currentSlot))
+                      {
+                          removed->slotXml = std::move (again->slotXml);
+                          removed->chainXml = std::move (again->chainXml);
+                          removed->parameterValues = again->parameterValues;
+                          removed->modulations = again->modulations;
+                          removed->slot = *currentSlot;
+                      }
+                  });
 }
 
 juce::String PatchedProcessor::getUndoRemoveName() const
@@ -570,13 +636,16 @@ juce::String PatchedProcessor::getUndoRemoveName() const
 
 void PatchedProcessor::undoRemove()
 {
-    if (lastRemoved == nullptr)
-        return;
+    if (undoManager.getUndoDescription() == "Remove rack")
+        undo();
+    lastRemoved.reset();
+}
 
-    auto removed = std::move (lastRemoved);
+int PatchedProcessor::restoreRemovedRack (const RemovedRack& removed)
+{
     auto order = getRackOrder();
 
-    int slot = removed->slot;
+    int slot = removed.slot;
     if (order.contains (slot))
     {
         // That slot was reused since: put the rack back in a free one.
@@ -585,43 +654,47 @@ void PatchedProcessor::undoRemove()
             if (! order.contains (i))
                 slot = i;
         if (slot < 0)
-            return;
+            return removed.slot;
     }
 
+    const auto oldPrefix = params::slotId (removed.slot, "");
     for (auto* p : AudioProcessor::getParameters())
         if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
         {
             auto id = ranged->getParameterID();
-            const auto oldPrefix = params::slotId (removed->slot, "");
             if (! id.startsWith (params::slotId (slot, "")))
                 continue;
             const auto oldId = oldPrefix + id.fromFirstOccurrenceOf ("_", false, false);
-            if (auto* v = removed->parameterValues.getVarPointer (oldId))
+            if (auto* v = removed.parameterValues.getVarPointer (oldId))
                 ranged->setValueNotifyingHost ((float) *v);
         }
 
-    order.insert (juce::jlimit (0, order.size(), removed->displayIndex), slot);
+    order.insert (juce::jlimit (0, order.size(), removed.displayIndex), slot);
     setRackOrder (order);
 
-    for (auto& a : removed->modulations)
-        modulation.assign (a.lfo, params::slotId (slot, "") + a.parameterId.fromFirstOccurrenceOf ("_", false, false), a.depth);
+    const auto oldFx = "fx" + juce::String (removed.slot) + "_";
+    for (auto& a : removed.modulations)
+    {
+        auto id = a.parameterId;
+        if (id.startsWith (oldFx)) id = "fx" + juce::String (slot) + "_" + id.substring (oldFx.length());
+        else                       id = params::slotId (slot, "") + id.fromFirstOccurrenceOf ("_", false, false);
+        modulation.assign (a.lfo, id, a.depth);
+    }
     listeners.call ([] (Listener& l) { l.modulationChanged(); });
 
-    if (removed->chainXml != nullptr)
+    if (removed.chainXml != nullptr)
     {
         clearChain (slot);
-        restoreChain (slot, *removed->chainXml);
+        restoreChain (slot, *removed.chainXml);
     }
 
-    if (removed->slotXml != nullptr)
+    if (removed.slotXml != nullptr)
     {
-        removed->slotXml->setAttribute ("index", slot);
-        juce::XmlElement wrapper ("SLOTS");
-        wrapper.addChildElement (new juce::XmlElement (*removed->slotXml));
-        for (auto& entry : RackState::parseSlotsXml (wrapper))
-            loadPluginIntoSlot (entry.index, entry.description, std::move (entry.pluginState),
-                                std::move (entry.originalXml), {});
+        auto copy = std::make_unique<juce::XmlElement> (*removed.slotXml);
+        copy->setAttribute ("index", slot);
+        applySlotSnapshot (slot, copy.get());
     }
+    return slot;
 }
 
 void PatchedProcessor::moveRack (int slot, int newDisplayIndex)
@@ -630,8 +703,12 @@ void PatchedProcessor::moveRack (int slot, int newDisplayIndex)
     const int from = order.indexOf (slot);
     if (from < 0)
         return;
+    const auto before = order;
     order.move (from, juce::jlimit (0, order.size() - 1, newDisplayIndex));
+    if (order == before)
+        return;
     setRackOrder (order);
+    recordAction ("Move rack", [this, before] { setRackOrder (before); }, [this, order] { setRackOrder (order); });
 }
 
 //==============================================================================
@@ -691,6 +768,7 @@ void PatchedProcessor::restoreRackXml (const juce::XmlElement& root)
     }
 
     lastRemoved.reset();
+    undoManager.clearUndoHistory();   // undo can't step back across a preset or session load
     // Host session state remembers which preset was loaded; preset files themselves don't carry it.
     setCurrentPreset (root.getStringAttribute ("currentPreset"));
 
@@ -840,6 +918,186 @@ bool PatchedProcessor::stepPreset (int delta, const juce::StringArray& withinPat
     int next = current < 0 ? (delta > 0 ? 0 : paths.size() - 1)
                            : (current + delta + paths.size()) % paths.size();
     return loadPreset (paths[next]);
+}
+
+//==============================================================================
+namespace
+{
+    /** An undo step whose change has already been made when it is recorded. */
+    struct RecordedAction : public juce::UndoableAction
+    {
+        RecordedAction (std::function<void()> u, std::function<void()> r) : undoFn (std::move (u)), redoFn (std::move (r)) {}
+        bool perform() override
+        {
+            if (std::exchange (firstTime, false))
+                return true;   // already done by the caller
+            redoFn();
+            return true;
+        }
+        bool undo() override   { undoFn(); return true; }
+        int getSizeInUnits() override   { return 10; }
+
+        std::function<void()> undoFn, redoFn;
+        bool firstTime = true;
+    };
+}
+
+void PatchedProcessor::recordAction (const juce::String& name, std::function<void()> undoFn, std::function<void()> redoFn)
+{
+    if (applyingUndo)
+        return;
+    if (undoManager.getCurrentTransactionName().isEmpty() && name.isNotEmpty())
+        undoManager.setCurrentTransactionName (name);
+    undoManager.perform (new RecordedAction (std::move (undoFn), std::move (redoFn)));
+}
+
+bool PatchedProcessor::undo()
+{
+    const juce::ScopedValueSetter<bool> svs (applyingUndo, true);
+    return undoManager.undo();
+}
+
+bool PatchedProcessor::redo()
+{
+    const juce::ScopedValueSetter<bool> svs (applyingUndo, true);
+    return undoManager.redo();
+}
+
+void PatchedProcessor::parameterGestureChanged (int parameterIndex, bool starting)
+{
+    if (applyingUndo || ! juce::MessageManager::getInstance()->isThisTheMessageThread())
+        return;
+
+    auto* p = AudioProcessor::getParameters()[parameterIndex];
+    if (p == nullptr)
+        return;
+
+    if (starting)
+    {
+        gestureStartValues[p] = p->getValue();
+        return;
+    }
+
+    auto it = gestureStartValues.find (p);
+    if (it == gestureStartValues.end())
+        return;
+    const float before = it->second, after = p->getValue();
+    gestureStartValues.erase (it);
+
+    if (std::abs (before - after) < 1.0e-6f)
+        return;
+
+    recordAction ("Change " + p->getName (40),
+                  [p, before] { p->setValueNotifyingHost (before); },
+                  [p, after]  { p->setValueNotifyingHost (after); });
+}
+
+std::unique_ptr<juce::XmlElement> PatchedProcessor::snapshotSlot (int slot)
+{
+    const juce::ScopedLock sl (slotStructureLock);
+    return RackState::createSlotXml (engine.getSlot (slot));
+}
+
+void PatchedProcessor::applySlotSnapshot (int slot, const juce::XmlElement* xml)
+{
+    if (xml == nullptr)
+    {
+        clearSlot (slot);
+        return;
+    }
+
+    juce::XmlElement wrapper ("SLOTS");
+    auto* copy = new juce::XmlElement (*xml);
+    copy->setAttribute ("index", slot);
+    wrapper.addChildElement (copy);
+
+    for (auto& entry : RackState::parseSlotsXml (wrapper))
+    {
+        // A sampler changing into a sampler is updated in place, so its editor stays open.
+        if (auto* sampler = getSampler (slot); sampler != nullptr && SamplerInstrument::isSamplerDescription (entry.description))
+        {
+            {
+                const juce::ScopedLock sl (slotStructureLock);
+                sampler->setStateInformation (entry.pluginState.getData(), (int) entry.pluginState.getSize());
+            }
+            listeners.call ([slot] (Listener& l) { l.slotChanged (slot); });
+            continue;
+        }
+        loadPluginIntoSlot (entry.index, entry.description, std::move (entry.pluginState), std::move (entry.originalXml), {});
+    }
+}
+
+void PatchedProcessor::performSlotChange (int slot, const juce::String& name, std::function<void()> change)
+{
+    std::shared_ptr<juce::XmlElement> before (snapshotSlot (slot).release());
+    change();
+    auto after = std::make_shared<std::unique_ptr<juce::XmlElement>>();
+    recordAction (name,
+                  [this, slot, before, after]
+                  {
+                      *after = snapshotSlot (slot);   // whatever the change led to, including slow async loads
+                      applySlotSnapshot (slot, before.get());
+                  },
+                  [this, slot, after] { applySlotSnapshot (slot, after->get()); });
+}
+
+void PatchedProcessor::recordSamplerEdit (int slot, const juce::String& name, std::unique_ptr<juce::XmlElement> beforeXml)
+{
+    std::shared_ptr<juce::XmlElement> before (beforeXml.release());
+    auto after = std::make_shared<std::unique_ptr<juce::XmlElement>>();
+    beginUndoStep (name);
+    recordAction (name,
+                  [this, slot, before, after] { *after = snapshotSlot (slot); applySlotSnapshot (slot, before.get()); },
+                  [this, slot, after] { applySlotSnapshot (slot, after->get()); });
+}
+
+std::unique_ptr<juce::XmlElement> PatchedProcessor::snapshotChain (int chainId)
+{
+    auto* chain = getChain (chainId);
+    if (chain == nullptr)
+        return nullptr;
+    const juce::ScopedLock sl (slotStructureLock);
+    return RackState::createChainXml (chainId, *chain);
+}
+
+void PatchedProcessor::applyChainSnapshot (int chainId, const juce::XmlElement* xml)
+{
+    clearChain (chainId);
+    if (xml != nullptr)
+        restoreChain (chainId, *xml);
+}
+
+void PatchedProcessor::recordChainChange (int chainId, const juce::String& name, std::unique_ptr<juce::XmlElement> beforeXml)
+{
+    std::shared_ptr<juce::XmlElement> before (beforeXml.release());
+    auto after = std::make_shared<std::unique_ptr<juce::XmlElement>>();
+    recordAction (name,
+                  [this, chainId, before, after] { *after = snapshotChain (chainId); applyChainSnapshot (chainId, before.get()); },
+                  [this, chainId, after] { applyChainSnapshot (chainId, after->get()); });
+}
+
+std::vector<ModulationEngine::AssignmentInfo> PatchedProcessor::snapshotModulation() const
+{
+    std::vector<ModulationEngine::AssignmentInfo> result;
+    for (auto& [index, a] : modulation.getAssignments())
+        result.push_back (a);
+    return result;
+}
+
+void PatchedProcessor::applyModulationSnapshot (const std::vector<ModulationEngine::AssignmentInfo>& list)
+{
+    modulation.clearAssignments();
+    for (auto& a : list)
+        modulation.assign (a.lfo, a.parameterId, a.depth);
+    listeners.call ([] (Listener& l) { l.modulationChanged(); });
+}
+
+void PatchedProcessor::recordModulationChange (const juce::String& name, std::vector<ModulationEngine::AssignmentInfo> before)
+{
+    auto after = snapshotModulation();
+    recordAction (name,
+                  [this, before] { applyModulationSnapshot (before); },
+                  [this, after]  { applyModulationSnapshot (after); });
 }
 
 } // namespace patched

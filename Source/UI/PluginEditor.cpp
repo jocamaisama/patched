@@ -44,8 +44,13 @@ PatchedEditor::PatchedEditor (PatchedProcessor& p)
     nextPreset.onClick = [this] { processor.stepPreset (+1, presetsView->getVisiblePaths()); };
     saveButton.setTooltip ("Save over the loaded preset, or name a new one");
     saveButton.onClick = [this] { quickSave(); };
-    for (auto* b : { &prevPreset, &presetName, &nextPreset, &saveButton })
+    for (auto* b : { &prevPreset, &presetName, &nextPreset, &saveButton, &undoButton, &redoButton })
         addAndMakeVisible (b);
+
+    undoButton.onClick = [this] { processor.undo(); updateUndoButtons(); };
+    redoButton.onClick = [this] { processor.redo(); updateUndoButtons(); };
+    addMouseListener (this, true);
+    setWantsKeyboardFocus (true);
 
     // Pitch wheel springs back to the centre when released.
     pitchWheel.setRange (-8192.0, 8191.0, 1.0);
@@ -89,8 +94,50 @@ PatchedEditor::~PatchedEditor()
     setLookAndFeel (nullptr);
 }
 
+void PatchedEditor::mouseDown (const juce::MouseEvent& e)
+{
+    // Clicks on the undo buttons themselves must not cut the history.
+    if (e.eventComponent != &undoButton && e.eventComponent != &redoButton)
+        processor.beginUndoStep();
+
+    // Take the keyboard so Ctrl+Z works, unless the click went to something that types.
+    // Keys PATCHED doesn't use (space etc.) still go back to the DAW.
+    if (e.eventComponent != nullptr && ! e.eventComponent->getWantsKeyboardFocus())
+        grabKeyboardFocus();
+}
+
+bool PatchedEditor::keyPressed (const juce::KeyPress& key)
+{
+    const auto mods = key.getModifiers();
+    const auto code = juce::CharacterFunctions::toUpperCase ((juce::juce_wchar) key.getKeyCode());
+    if (mods.isCommandDown() && code == 'Z')
+    {
+        mods.isShiftDown() ? processor.redo() : processor.undo();
+        updateUndoButtons();
+        return true;
+    }
+    if (mods.isCommandDown() && code == 'Y')
+    {
+        processor.redo();
+        updateUndoButtons();
+        return true;
+    }
+    return false;
+}
+
+void PatchedEditor::updateUndoButtons()
+{
+    auto& um = processor.getUndoManager();
+    undoButton.setEnabled (um.canUndo());
+    redoButton.setEnabled (um.canRedo());
+    undoButton.setTooltip (um.canUndo() ? "Undo " + um.getUndoDescription() + " (Ctrl+Z)" : juce::String ("Nothing to undo"));
+    redoButton.setTooltip (um.canRedo() ? "Redo " + um.getRedoDescription() + " (Ctrl+Shift+Z)" : juce::String ("Nothing to redo"));
+}
+
 void PatchedEditor::timerCallback()
 {
+    updateUndoButtons();
+
     const auto name = processor.getCurrentPresetName();
     if (name != shownPresetName || presetName.getButtonText().isEmpty())
     {
@@ -212,9 +259,13 @@ void PatchedEditor::resized()
     auto headerButtons = headerArea.reduced (40, 12);
     saveButton.setBounds (headerButtons.removeFromRight (64));
     headerButtons.removeFromRight (6);
+    redoButton.setBounds (headerButtons.removeFromRight (50));
+    headerButtons.removeFromRight (2);
+    undoButton.setBounds (headerButtons.removeFromRight (50));
+    headerButtons.removeFromRight (10);
     nextPreset.setBounds (headerButtons.removeFromRight (26));
     headerButtons.removeFromRight (2);
-    presetName.setBounds (headerButtons.removeFromRight (190));
+    presetName.setBounds (headerButtons.removeFromRight (getWidth() < 1100 ? 130 : 190));
     headerButtons.removeFromRight (2);
     prevPreset.setBounds (headerButtons.removeFromRight (26));
     headerButtons.removeFromRight (24);

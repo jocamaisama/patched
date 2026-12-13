@@ -554,6 +554,23 @@ public:
             expect (shot.getRMSLevel (0, (int) (sr * 0.52), (int) (sr * 0.05)) < 1.0e-4f, "and stops at the end");
         }
 
+        beginTest ("Sample start and end trim what plays, with fades");
+        {
+            SamplerInstrument s;
+            s.prepareToPlay (sr, block);
+            s.setSample (tone (220.0, sr, 1.0, false), sr, "Trim A3", {}, false);
+            *s.rootNote = 57;
+            *s.mode = (int) SamplerInstrument::Mode::gate;
+            *s.attack = 0.0f;
+            *s.fadeInMs = 5.0f;
+            s.setTrim ((int) (sr * 0.2), (int) (sr * 0.5));
+
+            auto out = renderNotes (s, 57, 8, 8);   // plays 0.3 s of audio
+            expect (std::abs (out.getSample (0, 0)) < 0.01f, "fade-in starts silent");
+            expect (out.getRMSLevel (0, (int) (sr * 0.1), (int) (sr * 0.1)) > 0.1f, "sounding in the middle");
+            expect (out.getRMSLevel (0, (int) (sr * 0.32), (int) (sr * 0.2)) < 1.0e-4f, "silent after the end point");
+        }
+
         beginTest ("State round trip keeps settings and loop");
         {
             const auto file = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("patched-sample", ".wav");
@@ -570,6 +587,7 @@ public:
             juce::String error;
             expect (a.loadSample (file, error), error);
             *a.attack = 0.5f;
+            a.setTrim (500, 22000);
             a.setLoop (1000, 20000);
             juce::MemoryBlock state;
             a.getStateInformation (state);
@@ -580,6 +598,8 @@ public:
             expectWithinAbsoluteError (b.attack->get(), 0.5f, 0.001f);
             expectEquals (b.getLoopStart(), 1000);
             expectEquals (b.getLoopEnd(), 20000);
+            expectEquals (b.getTrimStart(), 500);
+            expectEquals (b.getTrimEnd(), 22000);
             expect (SamplerInstrument::isSamplerDescription (b.getPluginDescription()));
             file.deleteFile();
         }

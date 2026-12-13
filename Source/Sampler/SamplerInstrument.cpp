@@ -71,11 +71,48 @@ SamplerInstrument::SamplerInstrument()
     juce::AudioProcessor::addParameter (bendRange = new juce::AudioParameterInt (juce::ParameterID { "bend", 1 }, "Bend range", 0, 24, 2,
                                     juce::AudioParameterIntAttributes().withLabel ("st")));
 
+    auto msText = juce::AudioParameterFloatAttributes().withLabel ("ms").withStringFromValueFunction ([] (float v, int)
+                  { return v < 10.0f ? juce::String (v, 1) : juce::String (juce::roundToInt (v)); });
+    juce::AudioProcessor::addParameter (fadeInMs  = new PF (juce::ParameterID { "fadein", 1 },  "Fade in",  timeRange (2000.0f, 50.0f), 1.0f, msText));
+    juce::AudioProcessor::addParameter (fadeOutMs = new PF (juce::ParameterID { "fadeout", 1 }, "Fade out", timeRange (2000.0f, 50.0f), 5.0f, msText));
+
     for (auto& p : shownPositions)
         p.store (-1.0f);
+
+    for (auto* p : getParameters())
+        p->addListener (this);
 }
 
-SamplerInstrument::~SamplerInstrument() = default;
+void SamplerInstrument::beginEdit (const juce::String& name)
+{
+    if (editDepth++ == 0 && snapshotForUndo != nullptr)
+    {
+        pendingUndoName = name;
+        pendingUndo = snapshotForUndo();
+    }
+}
+
+void SamplerInstrument::endEdit()
+{
+    if (editDepth > 0 && --editDepth == 0 && recordUndo != nullptr && pendingUndo != nullptr)
+        recordUndo (pendingUndoName, std::move (pendingUndo));
+}
+
+void SamplerInstrument::parameterGestureChanged (int index, bool starting)
+{
+    if (! juce::MessageManager::getInstance()->isThisTheMessageThread())
+        return;
+    if (starting)
+        beginEdit ("Change sampler " + getParameters()[index]->getName (30));
+    else
+        endEdit();
+}
+
+SamplerInstrument::~SamplerInstrument()
+{
+    for (auto* p : getParameters())
+        p->removeListener (this);
+}
 
 bool SamplerInstrument::isSamplerDescription (const juce::PluginDescription& d)
 {
@@ -207,6 +244,8 @@ void SamplerInstrument::installSample (std::unique_ptr<Sample> s)
         sampleLength.store (len);
         loopStart.store (0);
         loopEnd.store (len);
+        trimStart.store (0);
+        trimEnd.store (len);
     }
     // the previous sample is freed here, outside the lock
 }
@@ -295,11 +334,25 @@ bool SamplerInstrument::smartLoop()
     return true;
 }
 
-void SamplerInstrument::setLoop (int start, int end)
+void SamplerInstrument::setTrim (int start, int end)
 {
     const int len = sampleLength.load();
-    end = juce::jlimit (1, juce::jmax (1, len), end);
+    end = juce::jlimit (16, juce::jmax (16, len), end);
     start = juce::jlimit (0, juce::jmax (0, end - 16), start);
+    trimStart.store (start);
+    trimEnd.store (end);
+    // Keep the loop inside the part that plays.
+    const int ls = juce::jlimit (start, end, loopStart.load()), le = juce::jlimit (start, end, loopEnd.load());
+    loopStart.store (juce::jmin (ls, juce::jmax (start, le - 16)));
+    loopEnd.store (le);
+    ++changeCount;
+}
+
+void SamplerInstrument::setLoop (int start, int end)
+{
+    const int lo = trimStart.load(), hi = juce::jmax (lo + 16, trimEnd.load());
+    end = juce::jlimit (lo + 1, hi, end);
+    start = juce::jlimit (lo, juce::jmax (lo, end - 16), start);
     loopStart.store (start);
     loopEnd.store (end);
     ++changeCount;
@@ -334,7 +387,7 @@ void SamplerInstrument::startVoice (int note, float velocity) noexcept
 
     auto& v = *target;
     v.note = note;
-    v.position = 0.0;
+    v.position = (double) trimStart.load (std::memory_order_relaxed);
     v.increment = std::pow (2.0, semis / 12.0) * sample->sourceRate / hostRate;
     v.gain = 1.0f - amount * (1.0f - std::pow (velocity, 1.5f));
     v.held = true;
@@ -434,8 +487,12 @@ void SamplerInstrument::renderVoices (juce::AudioBuffer<float>& out, int start, 
     const int srcChannels = s.audio.getNumChannels();
     const bool loopMode = mode->getIndex() == (int) Mode::loop;
 
+    const int ts = trimStart.load (std::memory_order_relaxed);
+    const int te = juce::jlimit (ts + 1, length, trimEnd.load (std::memory_order_relaxed));
+    const double fadeIn  = juce::jmax (0.0, (double) fadeInMs->get()  * 0.001 * s.sourceRate);
+    const double fadeOut = juce::jmax (0.0, (double) fadeOutMs->get() * 0.001 * s.sourceRate);
     const int ls = loopStart.load (std::memory_order_relaxed);
-    const int le = juce::jmin (loopEnd.load (std::memory_order_relaxed), length);
+    const int le = juce::jmin (loopEnd.load (std::memory_order_relaxed), te);
     const int loopLength = le - ls;
     const bool loopValid = loopMode && loopLength >= 16;
     // The crossfade blends the end of the loop with audio just before the loop start.
@@ -459,7 +516,7 @@ void SamplerInstrument::renderVoices (juce::AudioBuffer<float>& out, int start, 
             if (loopValid && v.position >= le)
                 v.position -= loopLength;
 
-            if (v.position >= length)
+            if (v.position >= te)
             {
                 v.note = -1;
                 break;
@@ -482,7 +539,12 @@ void SamplerInstrument::renderVoices (juce::AudioBuffer<float>& out, int start, 
                 r = r * fadeOut + hermite (srcR, bi, bf) * fadeIn;
             }
 
-            const float g = v.envelope.getNextSample() * v.gain;
+            float g = v.envelope.getNextSample() * v.gain;
+            // Short fades at the start and end points stop clicks when trimming mid-waveform.
+            if (fadeIn > 0.0 && v.position - ts < fadeIn)
+                g *= (float) juce::jmax (0.0, (v.position - ts) / fadeIn);
+            if (fadeOut > 0.0 && ! loopValid && te - v.position < fadeOut)
+                g *= (float) juce::jmax (0.0, (te - v.position) / fadeOut);
             outL[i] += l * g;
             if (outR != nullptr)
                 outR[i] += r * g;
@@ -510,6 +572,8 @@ void SamplerInstrument::getStateInformation (juce::MemoryBlock& dest)
     xml.setAttribute ("sampleName", sampleName);
     xml.setAttribute ("loopStart", loopStart.load());
     xml.setAttribute ("loopEnd", loopEnd.load());
+    xml.setAttribute ("trimStart", trimStart.load());
+    xml.setAttribute ("trimEnd", trimEnd.load());
     copyXmlToBinary (xml, dest);
 }
 
@@ -520,7 +584,11 @@ void SamplerInstrument::setStateInformation (const void* data, int size)
         return;
 
     const auto file = juce::File (xml->getStringAttribute ("sampleFile"));
-    if (file.existsAsFile())
+    if (file == sampleFile && hasSample())
+    {
+        // Same sample already loaded (e.g. undoing a knob move): keep it.
+    }
+    else if (file.existsAsFile())
     {
         juce::AudioFormatManager formats;
         formats.registerBasicFormats();
@@ -549,7 +617,10 @@ void SamplerInstrument::setStateInformation (const void* data, int size)
                 p->setValueNotifyingHost ((float) xml->getDoubleAttribute (withId->getParameterID()));
 
     if (hasSample())
+    {
+        setTrim (xml->getIntAttribute ("trimStart", 0), xml->getIntAttribute ("trimEnd", getSampleLength()));
         setLoop (xml->getIntAttribute ("loopStart"), xml->getIntAttribute ("loopEnd", getSampleLength()));
+    }
     ++changeCount;
 }
 

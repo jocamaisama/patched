@@ -24,6 +24,10 @@ public:
 
     PluginWindows& getPluginWindows() noexcept   { return pluginWindows; }
 
+    bool keyPressed (const juce::KeyPress&) override;
+    /** Any click in PATCHED starts a new undo step (so one drag = one undo). */
+    void mouseDown (const juce::MouseEvent&) override;
+
 private:
     PluginWindows pluginWindows;
     void timerCallback() override;
@@ -35,6 +39,8 @@ private:
 
     juce::TabbedComponent tabs { juce::TabbedButtonBar::TabsAtTop };
     juce::TextButton saveButton { "Save" }, prevPreset { "<" }, nextPreset { ">" };
+    juce::TextButton undoButton { "Undo" }, redoButton { "Redo" };
+    void updateUndoButtons();
     juce::TextButton presetName;
     class PresetsView* presetsView = nullptr;
     juce::String shownPresetName;

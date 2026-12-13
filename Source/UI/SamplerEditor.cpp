@@ -63,15 +63,32 @@ int SampleWaveform::sampleForX (float x) const
     return juce::roundToInt (juce::jlimit (0.0f, 1.0f, x / (float) juce::jmax (1, getWidth())) * (float) sampler.getSampleLength());
 }
 
-int SampleWaveform::handleNear (float x) const
+int SampleWaveform::handleNear (juce::Point<float> p) const
 {
-    if (sampler.mode->getIndex() != (int) SamplerInstrument::Mode::loop || ! sampler.hasSample())
+    if (! sampler.hasSample())
         return 0;
-    const float ds = std::abs (x - xForSample (sampler.getLoopStart()));
-    const float de = std::abs (x - xForSample (sampler.getLoopEnd()));
-    if (juce::jmin (ds, de) > 8.0f)
-        return 0;
-    return ds <= de ? 1 : 2;
+
+    // Start/end flags sit at the bottom, loop flags at the top: pick by height first.
+    const bool lower = p.y > (float) getHeight() * 0.5f;
+    const bool looping = sampler.mode->getIndex() == (int) SamplerInstrument::Mode::loop;
+
+    struct Candidate { int id; int pos; };
+    std::vector<Candidate> candidates { { 3, sampler.getTrimStart() }, { 4, sampler.getTrimEnd() } };
+    if (looping)
+    {
+        candidates.push_back ({ 1, sampler.getLoopStart() });
+        candidates.push_back ({ 2, sampler.getLoopEnd() });
+    }
+
+    int best = 0;
+    float bestScore = 10.0f;
+    for (auto& c : candidates)
+    {
+        float d = std::abs (p.x - xForSample (c.pos));
+        if ((c.id >= 3) != lower) d += 4.0f;   // prefer the flags on this half
+        if (d < bestScore) { bestScore = d; best = c.id; }
+    }
+    return best;
 }
 
 void SampleWaveform::paint (juce::Graphics& g)
@@ -100,6 +117,32 @@ void SampleWaveform::paint (juce::Graphics& g)
     g.drawHorizontalLine ((int) r.getCentreY(), r.getX(), r.getRight());
 
     drawOverview (g, r.reduced (0.0f, 4.0f), sampler.getOverview(), waveColour, ls, le, len, looping);
+
+    // Start and end: dim what doesn't play, show the fades, flags along the bottom.
+    {
+        const float xs = xForSample (sampler.getTrimStart()), xe = xForSample (sampler.getTrimEnd());
+        g.setColour (juce::Colours::black.withAlpha (0.55f));
+        g.fillRect (juce::Rectangle<float> (r.getX(), r.getY(), xs - r.getX(), r.getHeight()));
+        g.fillRect (juce::Rectangle<float> (xe, r.getY(), r.getRight() - xe, r.getHeight()));
+
+        const double rate = juce::jmax (1.0, sampler.getSampleRateOfSample());
+        const float fiW = (float) (sampler.fadeInMs->get()  * 0.001 * rate / juce::jmax (1, len)) * r.getWidth();
+        const float foW = (float) (sampler.fadeOutMs->get() * 0.001 * rate / juce::jmax (1, len)) * r.getWidth();
+        g.setColour (juce::Colours::white.withAlpha (0.6f));
+        if (fiW > 1.0f) g.drawLine (xs, r.getBottom() - 2.0f, xs + fiW, r.getY() + 2.0f, 1.0f);
+        if (foW > 1.0f && ! looping) g.drawLine (xe - foW, r.getY() + 2.0f, xe, r.getBottom() - 2.0f, 1.0f);
+
+        for (auto [x, left] : { std::pair<float, bool> { xs, true }, { xe, false } })
+        {
+            g.setColour (juce::Colours::white);
+            g.drawLine (x, r.getY(), x, r.getBottom(), 1.5f);
+            juce::Path flag;
+            const float y = r.getBottom();
+            if (left) flag.addTriangle (x, y - 16.0f, x + 12.0f, y - 8.0f, x, y);
+            else      flag.addTriangle (x, y - 16.0f, x - 12.0f, y - 8.0f, x, y);
+            g.fillPath (flag);
+        }
+    }
 
     if (looping)
     {
@@ -160,12 +203,14 @@ void SampleWaveform::timerCallback()
 
 void SampleWaveform::mouseMove (const juce::MouseEvent& e)
 {
-    setMouseCursor (handleNear ((float) e.x) != 0 ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+    setMouseCursor (handleNear (e.position) != 0 ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
 }
 
 void SampleWaveform::mouseDown (const juce::MouseEvent& e)
 {
-    dragging = handleNear ((float) e.x);
+    dragging = handleNear (e.position);
+    if (dragging != 0)
+        sampler.beginEdit (dragging >= 3 ? "Move start/end" : "Move loop point");
 }
 
 void SampleWaveform::mouseDrag (const juce::MouseEvent& e)
@@ -173,13 +218,21 @@ void SampleWaveform::mouseDrag (const juce::MouseEvent& e)
     if (dragging == 0)
         return;
     const int s = sampleForX ((float) e.x);
-    if (dragging == 1) sampler.setLoop (s, sampler.getLoopEnd());
-    else               sampler.setLoop (sampler.getLoopStart(), s);
+    switch (dragging)
+    {
+        case 1: sampler.setLoop (s, sampler.getLoopEnd()); break;
+        case 2: sampler.setLoop (sampler.getLoopStart(), s); break;
+        case 3: sampler.setTrim (s, sampler.getTrimEnd()); break;
+        case 4: sampler.setTrim (sampler.getTrimStart(), s); break;
+        default: break;
+    }
     repaint();
 }
 
 void SampleWaveform::mouseUp (const juce::MouseEvent&)
 {
+    if (dragging != 0)
+        sampler.endEdit();
     dragging = 0;
 }
 
@@ -196,6 +249,8 @@ SamplerEditor::SamplerEditor (SamplerInstrument& s)
     smartLoopButton.setTooltip ("Find a seamless loop in the sustained part of the sample");
     smartLoopButton.onClick = [this]
     {
+        sampler.beginEdit ("Smart Loop");
+        const juce::ScopeGuard done { [this] { sampler.endEdit(); } };
         if (sampler.smartLoop())
         {
             *sampler.mode = (int) SamplerInstrument::Mode::loop;
@@ -207,7 +262,14 @@ SamplerEditor::SamplerEditor (SamplerInstrument& s)
         }
         repaint (lcdArea);
     };
-    rootButton.onClick = [this] { sampler.detectRoot(); message.clear(); repaint (lcdArea); };
+    rootButton.onClick = [this]
+    {
+        sampler.beginEdit ("Detect root");
+        sampler.detectRoot();
+        sampler.endEdit();
+        message.clear();
+        repaint (lcdArea);
+    };
 
     modeBox.addItemList (sampler.mode->choices, 1);
     modeAttachment = std::make_unique<juce::ComboBoxParameterAttachment> (*sampler.mode, modeBox);
@@ -246,12 +308,14 @@ SamplerEditor::SamplerEditor (SamplerInstrument& s)
     addKnob (*sampler.fineTune, "FINE");
     bendKnob = addKnob (*sampler.bendRange, "BEND");
     crossfadeKnob = addKnob (*sampler.crossfadeMs, "CROSSFADE");
+    fadeInKnob = addKnob (*sampler.fadeInMs, "FADE IN");
+    fadeOutKnob = addKnob (*sampler.fadeOutMs, "FADE OUT");
     addKnob (*sampler.velocityAmount, "VELOCITY");
     addKnob (*sampler.level, "LEVEL");
 
     setResizable (true, true);
-    setResizeLimits (760, 440, 1800, 1000);
-    setSize (900, 480);
+    setResizeLimits (900, 440, 1900, 1000);
+    setSize (1060, 500);
     startTimerHz (10);
 }
 
@@ -292,7 +356,9 @@ void SamplerEditor::chooseSample()
 void SamplerEditor::loadFile (const juce::File& f)
 {
     juce::String error;
+    sampler.beginEdit ("Load sample " + f.getFileName());
     message = sampler.loadSample (f, error) ? juce::String() : error;
+    sampler.endEdit();
     if (auto* w = findParentComponentOfClass<juce::DocumentWindow>())
         w->setName (sampler.getName());
     repaint();
@@ -335,7 +401,7 @@ void SamplerEditor::paint (juce::Graphics& g)
     g.setColour (RackLookAndFeel::panelText.withAlpha (0.8f));
     g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
     for (auto [area, title] : { std::pair<juce::Rectangle<int>, const char*> { envArea, "AMP ENVELOPE" }, { pitchArea, "PITCH" },
-                                { loopArea, "LOOP" }, { outArea, "OUTPUT" } })
+                                { loopArea, "PLAY / LOOP / FADES" }, { outArea, "OUTPUT" } })
     {
         g.setColour (juce::Colours::black.withAlpha (0.25f));
         g.fillRoundedRectangle (area.toFloat(), 4.0f);
@@ -378,10 +444,10 @@ void SamplerEditor::resized()
     waveform.setBounds (r);
 
     // Four groups: envelope (5 knobs), pitch (3), loop (mode + crossfade), output (velocity, level).
-    const int unit = controls.getWidth() / 14;
+    const int unit = controls.getWidth() / 17;
     envArea   = controls.removeFromLeft (unit * 5).reduced (3, 0);
     pitchArea = controls.removeFromLeft (unit * 4).reduced (3, 0);
-    loopArea  = controls.removeFromLeft (unit * 3).reduced (3, 0);
+    loopArea  = controls.removeFromLeft (unit * 6).reduced (3, 0);
     outArea   = controls.reduced (3, 0);
 
     auto place = [] (juce::Rectangle<int> area, std::vector<Knob*> ks)
@@ -395,11 +461,18 @@ void SamplerEditor::resized()
     place (pitchArea, { knobs[5].get(), knobs[6].get(), knobs[7].get(), bendKnob });
     {
         auto inner = loopArea.withTrimmedTop (34).reduced (8, 6);
-        auto left = inner.removeFromLeft (inner.getWidth() / 2);
-        modeBox.setBounds (left.withSizeKeepingCentre (left.getWidth() - 6, 28).translated (0, 4));
-        crossfadeKnob->slider.setBounds (inner.reduced (2, 0));
+        const int w = inner.getWidth() / 4;
+        auto left = inner.removeFromLeft (w);
+        modeBox.setBounds (left.withSizeKeepingCentre (left.getWidth() - 4, 28).translated (0, 4));
+        crossfadeKnob->slider.setBounds (inner.removeFromLeft (w).reduced (2, 0));
+        fadeInKnob->slider.setBounds (inner.removeFromLeft (w).reduced (2, 0));
+        fadeOutKnob->slider.setBounds (inner.reduced (2, 0));
     }
-    place (outArea,   { knobs[10].get(), knobs[11].get() });
+    place (outArea,   { knobs[12].get(), knobs[13].get() });
+
+    // Same knob size everywhere.
+    for (auto& k : knobs)
+        k->slider.setBounds (k->slider.getBounds().withSizeKeepingCentre (juce::jmin (k->slider.getWidth(), 66), k->slider.getHeight()));
 }
 
 } // namespace patched

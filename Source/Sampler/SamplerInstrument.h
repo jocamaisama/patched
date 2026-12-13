@@ -17,7 +17,8 @@ namespace patched
     Threading: load/setLoop/analysis on the message thread; processBlock on the
     audio thread. A sample swap uses a try-lock, so the audio thread never waits.
 */
-class SamplerInstrument : public juce::AudioPluginInstance
+class SamplerInstrument : public juce::AudioPluginInstance,
+                          private juce::AudioProcessorParameter::Listener
 {
 public:
     static constexpr const char* formatName = "PATCHED";
@@ -56,6 +57,10 @@ public:
     /** Smart Loop: finds and applies the best loop; returns false if none was found. */
     bool smartLoop();
     void setLoop (int start, int end);
+    /** Sample start and end (the part that plays), with fades at both ends. */
+    void setTrim (int start, int end);
+    int getTrimStart() const noexcept                     { return trimStart.load(); }
+    int getTrimEnd() const noexcept                       { return trimEnd.load(); }
     int getLoopStart() const noexcept                     { return loopStart.load(); }
     int getLoopEnd() const noexcept                       { return loopEnd.load(); }
     /** Re-detects the root note from the name, then the audio. */
@@ -63,6 +68,12 @@ public:
 
     /** Current play positions (0..1 of the sample) of up to 8 voices, for the UI. */
     int getPlayPositions (float* positions, int max) const noexcept;
+
+    /** Undo support: the rack sets these. beginEdit/endEdit bracket one user edit. */
+    std::function<std::unique_ptr<juce::XmlElement>()> snapshotForUndo;
+    std::function<void (const juce::String&, std::unique_ptr<juce::XmlElement>)> recordUndo;
+    void beginEdit (const juce::String& name);
+    void endEdit();
 
     /** Bumped whenever the sample, loop or analysis changes, so views can refresh. */
     int getChangeCount() const noexcept                   { return changeCount.load(); }
@@ -81,6 +92,8 @@ public:
     juce::AudioParameterFloat* velocityAmount;   // 0..1
     juce::AudioParameterFloat* level;            // dB
     juce::AudioParameterInt*   bendRange;        // semitones, each way
+    juce::AudioParameterFloat* fadeInMs;
+    juce::AudioParameterFloat* fadeOutMs;
 
     //==============================================================================
     const juce::String getName() const override;
@@ -130,6 +143,12 @@ private:
     void installSample (std::unique_ptr<Sample>);
     void analyse (bool keepLoop);
 
+    void parameterValueChanged (int, float) override {}
+    void parameterGestureChanged (int index, bool starting) override;
+    std::unique_ptr<juce::XmlElement> pendingUndo;
+    juce::String pendingUndoName;
+    int editDepth = 0;
+
     std::unique_ptr<Sample> sample;
     juce::SpinLock sampleLock;
     std::array<Voice, maxVoices> voices;
@@ -141,6 +160,7 @@ private:
 
     std::atomic<int> sampleLength { 0 };
     std::atomic<int> loopStart { 0 }, loopEnd { 0 };
+    std::atomic<int> trimStart { 0 }, trimEnd { 0 };
     std::atomic<int> changeCount { 0 };
     std::array<std::atomic<float>, 8> shownPositions;
 

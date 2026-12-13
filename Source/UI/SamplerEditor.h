@@ -27,7 +27,7 @@ private:
     void timerCallback() override;
     float xForSample (int s) const;
     int sampleForX (float x) const;
-    int handleNear (float x) const;   // 0 none, 1 start, 2 end
+    int handleNear (juce::Point<float>) const;   // 0 none, 1/2 loop start/end, 3/4 sample start/end
 
     SamplerInstrument& sampler;
     int dragging = 0;
@@ -93,6 +93,8 @@ private:
     std::vector<std::unique_ptr<Knob>> knobs;
     Knob* crossfadeKnob = nullptr;
     Knob* bendKnob = nullptr;
+    Knob* fadeInKnob = nullptr;
+    Knob* fadeOutKnob = nullptr;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String message;
     int lastChange = -1;

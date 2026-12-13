@@ -12,7 +12,8 @@
 namespace patched
 {
 
-class PatchedProcessor : public juce::AudioProcessor
+class PatchedProcessor : public juce::AudioProcessor,
+                         private juce::AudioProcessorParameter::Listener
 {
 public:
     PatchedProcessor();
@@ -96,6 +97,19 @@ public:
     void moveRack (int slot, int newDisplayIndex);
 
     //==============================================================================
+    // Undo / redo (message thread). Knob moves are recorded from their drag gestures,
+    // plugin/sample/effect/LFO changes from snapshots of just what changed.
+    juce::UndoManager& getUndoManager() noexcept   { return undoManager; }
+    void beginUndoStep (const juce::String& name = {})   { undoManager.beginNewTransaction (name); }
+    bool undo();
+    bool redo();
+    /** Runs `change` on a slot's instrument and records it as one undo step. */
+    void performSlotChange (int slot, const juce::String& name, std::function<void()> change);
+    /** Records a sampler edit that already happened (state before it given). */
+    void recordSamplerEdit (int slot, const juce::String& name, std::unique_ptr<juce::XmlElement> before);
+    std::unique_ptr<juce::XmlElement> snapshotSlot (int slot);
+
+    //==============================================================================
     // Effects. Chain ids: 0..15 rack channels, 100 + bus for buses A-D, 200 for the master.
     EffectChain* getChain (int chainId) noexcept;
     void loadEffect (int chainId, int position, const juce::PluginDescription&, LoadCallback onDone = {});
@@ -152,6 +166,21 @@ public:
     void addUiMidi (const juce::MidiMessage& m);
 
 private:
+    juce::UndoManager undoManager { 0, 100 };
+    bool applyingUndo = false;
+    std::map<juce::AudioProcessorParameter*, float> gestureStartValues;
+    void parameterValueChanged (int, float) override {}
+    void parameterGestureChanged (int parameterIndex, bool starting) override;
+    void recordAction (const juce::String& name, std::function<void()> undoFn, std::function<void()> redoFn);
+    void applySlotSnapshot (int slot, const juce::XmlElement* xml);
+    std::unique_ptr<juce::XmlElement> snapshotChain (int chainId);
+    void applyChainSnapshot (int chainId, const juce::XmlElement* xml);
+    void recordChainChange (int chainId, const juce::String& name, std::unique_ptr<juce::XmlElement> before);
+    void recordModulationChange (const juce::String& name, std::vector<ModulationEngine::AssignmentInfo> before);
+    void applyModulationSnapshot (const std::vector<ModulationEngine::AssignmentInfo>&);
+    std::vector<ModulationEngine::AssignmentInfo> snapshotModulation() const;
+    void clearEffectInternal (int chainId, int position);
+
     void installPlugin (int slot, std::unique_ptr<juce::AudioPluginInstance>);
     void loadPluginIntoSlot (int slot, const juce::PluginDescription&, juce::MemoryBlock state,
                              std::unique_ptr<juce::XmlElement> fallbackXml, LoadCallback onDone);
@@ -199,7 +228,9 @@ private:
         std::unique_ptr<juce::XmlElement> chainXml;
         std::vector<ModulationEngine::AssignmentInfo> modulations;
     };
-    std::unique_ptr<RemovedRack> lastRemoved;
+    std::shared_ptr<RemovedRack> lastRemoved;
+    std::shared_ptr<RemovedRack> removeRackInternal (int slot);
+    int restoreRemovedRack (const RemovedRack&);   // returns the slot it went back into
     int removalCount = 0;
     MidiActivity midiActivity;
 

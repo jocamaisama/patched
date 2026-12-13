@@ -65,7 +65,7 @@ SlotFaceplate::SlotFaceplate (PatchedProcessor& p, int slotIndex)
 
     loadButton.onClick   = [this] { showLoadMenu(); };
     editButton.onClick   = [this] { showPluginWindow(); };
-    clearButton.onClick  = [this] { processor.clearSlot (index); };
+    clearButton.onClick  = [this] { processor.performSlotChange (index, "Clear rack", [this] { processor.clearSlot (index); }); };
     envButton.onStateChange = [this] { updateEnvelopeControls(); };
     removeButton.onClick = [this]
     {

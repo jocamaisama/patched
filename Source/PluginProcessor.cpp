@@ -613,6 +613,8 @@ void PatchedProcessor::restoreRackXml (const juce::XmlElement& root)
     }
 
     lastRemoved.reset();
+    // Host session state remembers which preset was loaded; preset files themselves don't carry it.
+    setCurrentPreset (root.getStringAttribute ("currentPreset"));
 
     if (auto* paramsXml = root.getChildByName (parameters.state.getType()))
         parameters.replaceState (juce::ValueTree::fromXml (*paramsXml));
@@ -655,7 +657,11 @@ void PatchedProcessor::restoreRackXml (const juce::XmlElement& root)
 void PatchedProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     if (auto xml = createRackXml())
+    {
+        if (currentPresetPath.isNotEmpty())
+            xml->setAttribute ("currentPreset", currentPresetPath);
         copyXmlToBinary (*xml, destData);
+    }
 }
 
 void PatchedProcessor::setStateInformation (const void* data, int sizeInBytes)
@@ -678,6 +684,84 @@ bool PatchedProcessor::loadRackPreset (const juce::File& file)
         return true;
     }
     return false;
+}
+
+//==============================================================================
+PresetLibrary& PatchedProcessor::getPresetLibrary()
+{
+    if (presetLibrary == nullptr)
+        presetLibrary = std::make_unique<PresetLibrary>();
+    return *presetLibrary;
+}
+
+void PatchedProcessor::setCurrentPreset (const juce::String& path)
+{
+    if (currentPresetPath == path)
+        return;
+    currentPresetPath = path;
+    listeners.call ([] (Listener& l) { l.presetsChanged(); });
+}
+
+void PatchedProcessor::notifyPresetsChanged()
+{
+    // A rename or move may have changed where the current preset lives.
+    if (currentPresetPath.isNotEmpty() && getPresetLibrary().find (currentPresetPath) == nullptr)
+        currentPresetPath = {};
+    listeners.call ([] (Listener& l) { l.presetsChanged(); });
+}
+
+juce::String PatchedProcessor::getCurrentPresetName() const
+{
+    return currentPresetPath.isEmpty() ? juce::String()
+                                       : currentPresetPath.fromLastOccurrenceOf ("/", false, false)
+                                                          .upToLastOccurrenceOf (".", false, false);
+}
+
+juce::String PatchedProcessor::savePresetAs (const juce::String& name, const juce::String& folder,
+                                             const juce::StringArray& tags)
+{
+    auto xml = createRackXml();
+    if (xml == nullptr)
+        return {};
+    const auto path = getPresetLibrary().save (name, folder, tags, *xml);
+    if (path.isNotEmpty())
+    {
+        currentPresetPath = path;
+        notifyPresetsChanged();
+    }
+    return path;
+}
+
+bool PatchedProcessor::overwritePreset (const juce::String& path)
+{
+    auto xml = createRackXml();
+    if (xml == nullptr || ! getPresetLibrary().overwrite (path, *xml))
+        return false;
+    setCurrentPreset (path);
+    return true;
+}
+
+bool PatchedProcessor::loadPreset (const juce::String& path)
+{
+    if (! loadRackPreset (getPresetLibrary().fileFor (path)))
+        return false;
+    setCurrentPreset (path);
+    return true;
+}
+
+bool PatchedProcessor::stepPreset (int delta, const juce::StringArray& withinPaths)
+{
+    juce::StringArray paths = withinPaths;
+    if (paths.isEmpty())
+        for (auto& p : getPresetLibrary().getPresets())
+            paths.add (p.path);
+    if (paths.isEmpty())
+        return false;
+
+    const int current = paths.indexOf (currentPresetPath);
+    int next = current < 0 ? (delta > 0 ? 0 : paths.size() - 1)
+                           : (current + delta + paths.size()) % paths.size();
+    return loadPreset (paths[next]);
 }
 
 } // namespace patched

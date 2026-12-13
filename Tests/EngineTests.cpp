@@ -4,6 +4,7 @@
 #include "Engine/Modulation.h"
 #include "Engine/RackEngine.h"
 #include "State/RackState.h"
+#include "State/PresetLibrary.h"
 #include "Parameters.h"
 
 using namespace patched;
@@ -346,10 +347,79 @@ public:
     }
 };
 
+//==============================================================================
+class PresetLibraryTests : public juce::UnitTest
+{
+public:
+    PresetLibraryTests() : juce::UnitTest ("Preset library", "PATCHED") {}
+
+    void runTest() override
+    {
+        const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                             .getNonexistentChildFile ("patched-presets-test", "");
+        juce::XmlElement content ("PATCHED");
+        content.setAttribute ("formatVersion", 1);
+
+        {
+            patched::PresetLibrary lib (dir);
+
+            beginTest ("Empty library");
+            expect (lib.getPresets().empty());
+
+            beginTest ("Save into folders with tags");
+            const auto a = lib.save ("Warm Strings", "Pads", { "warm", "strings" }, content);
+            const auto b = lib.save ("Big Piano", "", {}, content);
+            const auto c = lib.save ("Bad/Name:?", "Keys/Electric", {}, content);
+            expectEquals (a, juce::String ("Pads/Warm Strings.patched"));
+            expectEquals (b, juce::String ("Big Piano.patched"));
+            expect (c.startsWith ("Keys/Electric/"), c);
+            expectEquals ((int) lib.getPresets().size(), 3);
+            expect (lib.getFolders().contains ("Pads"));
+            expect (lib.getFolders().contains ("Keys/Electric"));
+
+            beginTest ("Search matches name, folder and tags; every word must match");
+            const auto* warm = lib.find (a);
+            expect (warm != nullptr);
+            expect (patched::PresetLibrary::matches (*warm, "warm"));
+            expect (patched::PresetLibrary::matches (*warm, "pads STRINGS"));
+            expect (! patched::PresetLibrary::matches (*warm, "piano"));
+            expect (patched::PresetLibrary::matches (*warm, ""));
+
+            beginTest ("Favourite and tags survive rename and move");
+            expect (lib.setFavourite (a, true));
+            const auto moved = lib.renameOrMove (a, "Silk Strings", "Strings");
+            expectEquals (moved, juce::String ("Strings/Silk Strings.patched"));
+            expect (lib.find (a) == nullptr);
+            expect (lib.find (moved) != nullptr && lib.find (moved)->favourite);
+            expect (lib.find (moved)->tags.contains ("warm"));
+
+            beginTest ("Rename refuses to overwrite another preset");
+            expect (lib.renameOrMove (moved, "Big Piano", "").isEmpty());
+
+            beginTest ("Tags are parsed and lower-cased");
+            expect (patched::PresetLibrary::parseTags (" Pad, warm ;WARM,, ") == juce::StringArray { "pad", "warm" });
+        }
+
+        beginTest ("Index persists across sessions");
+        {
+            patched::PresetLibrary again (dir);
+            const auto* p = again.find ("Strings/Silk Strings.patched");
+            expect (p != nullptr && p->favourite && p->tags.contains ("strings"));
+
+            beginTest ("Remove");
+            expect (again.remove ("Big Piano.patched"));
+            expect (again.find ("Big Piano.patched") == nullptr);
+        }
+
+        dir.deleteRecursively();
+    }
+};
+
 static AhdsrTests ahdsrTests;
 static EffectChainTests effectChainTests;
 static GainLawTests gainLawTests;
 static LayerRouterTests layerRouterTests;
 static ModulationTests modulationTests;
+static PresetLibraryTests presetLibraryTests;
 static RackRoutingTests rackRoutingTests;
 static RackStateTests rackStateTests;

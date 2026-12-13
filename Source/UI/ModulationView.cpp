@@ -146,6 +146,8 @@ void LfoDragHandle::paint (juce::Graphics& g)
     g.setColour (juce::Colours::black);
     g.drawEllipse (dot.reduced (3.0f), 1.0f);
 
+    if (r.getWidth() < 30.0f)
+        return;
     g.setColour (RackLookAndFeel::panelText);
     g.setFont (juce::FontOptions (10.5f, juce::Font::bold));
     g.drawText (compact ? "LFO " + juce::String (lfo + 1) : juce::String ("DRAG TO A KNOB"),

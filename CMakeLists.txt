@@ -34,7 +34,8 @@ set(PATCHED_ENGINE_SOURCES
     Source/Engine/Modulation.cpp
     Source/Engine/RackEngine.cpp
     Source/Hosting/PluginHost.cpp
-    Source/State/RackState.cpp)
+    Source/State/RackState.cpp
+    Source/State/PresetLibrary.cpp)
 
 # ------------------------------------------------------------------------------
 # The plugin: VST3 instrument + standalone app for quick testing.
@@ -61,6 +62,7 @@ target_sources(Patched PRIVATE
     Source/UI/RackLookAndFeel.cpp
     Source/UI/SlotFaceplate.cpp
     Source/UI/ModulationView.cpp
+    Source/UI/PresetsView.cpp
     Source/UI/RackView.cpp
     Source/UI/EffectsView.cpp
     Source/UI/BrowserView.cpp

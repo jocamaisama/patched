@@ -23,20 +23,22 @@ public:
 
 private:
     void timerCallback() override;
-    void saveRack();
-    void loadRack();
+    void quickSave();
+    void showPresetsTab (bool focusName);
 
     PatchedProcessor& processor;
     RackLookAndFeel lookAndFeel;
 
     juce::TabbedComponent tabs { juce::TabbedButtonBar::TabsAtTop };
-    juce::TextButton saveButton { "Save rack" }, loadButton { "Load rack" };
+    juce::TextButton saveButton { "Save" }, prevPreset { "<" }, nextPreset { ">" };
+    juce::TextButton presetName;
+    class PresetsView* presetsView = nullptr;
+    juce::String shownPresetName;
 
     juce::Slider pitchWheel { juce::Slider::LinearVertical, juce::Slider::NoTextBox };
     juce::Slider modWheel   { juce::Slider::LinearVertical, juce::Slider::NoTextBox };
     juce::MidiKeyboardComponent keyboard;
 
-    std::unique_ptr<juce::FileChooser> fileChooser;
     juce::ComboBox layerMode;
     std::vector<std::unique_ptr<LfoDragHandle>> lfoChips;
     juce::TooltipWindow tooltips { this, 600 };

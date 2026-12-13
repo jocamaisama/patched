@@ -3,25 +3,11 @@
 #include "EffectsView.h"
 #include "RackView.h"
 #include "ModulationView.h"
+#include "PresetsView.h"
 #include "Parameters.h"
 
 namespace patched
 {
-
-namespace
-{
-    /** Placeholder for tabs that arrive in later phases. */
-    struct ComingSoon : juce::Component
-    {
-        explicit ComingSoon (juce::String t) : text (std::move (t)) {}
-        void paint (juce::Graphics& g) override
-        {
-            g.fillAll (RackLookAndFeel::railColour);
-            RackLookAndFeel::drawLcd (g, getLocalBounds().withSizeKeepingCentre (420, 60).toFloat(), { text });
-        }
-        juce::String text;
-    };
-}
 
 PatchedEditor::PatchedEditor (PatchedProcessor& p)
     : AudioProcessorEditor (p), processor (p),
@@ -33,7 +19,8 @@ PatchedEditor::PatchedEditor (PatchedProcessor& p)
     tabs.addTab ("Rack",       tabColour, new RackView (p), true);
     tabs.addTab ("Effects",    tabColour, new EffectsView (p), true);
     tabs.addTab ("Modulation", tabColour, new ModulationView (p), true);
-    tabs.addTab ("Presets",    tabColour, new ComingSoon ("PRESET LIBRARY: COMING IN BUILD 5"), true);
+    presetsView = new PresetsView (p);
+    tabs.addTab ("Presets",    tabColour, presetsView, true);
     tabs.addTab ("Plugin Scanner", tabColour, new BrowserView (p), true);
     tabs.setTabBarDepth (34);
     tabs.setOutline (0);
@@ -45,10 +32,20 @@ PatchedEditor::PatchedEditor (PatchedProcessor& p)
         addAndMakeVisible (*lfoChips.back());
     }
 
-    addAndMakeVisible (saveButton);
-    addAndMakeVisible (loadButton);
-    saveButton.onClick = [this] { saveRack(); };
-    loadButton.onClick = [this] { loadRack(); };
+    // Preset bar: previous / name / next / save.
+    presetName.setColour (juce::TextButton::buttonColourId, RackLookAndFeel::lcdBackground);
+    presetName.setColour (juce::TextButton::textColourOffId, RackLookAndFeel::lcdText);
+    presetName.setTooltip ("Open the preset library");
+    presetName.onClick = [this] { showPresetsTab (false); };
+    prevPreset.setTooltip ("Previous preset");
+    nextPreset.setTooltip ("Next preset");
+    // Step through what the Presets page lists (so a folder, favourites or a search narrows it).
+    prevPreset.onClick = [this] { processor.stepPreset (-1, presetsView->getVisiblePaths()); };
+    nextPreset.onClick = [this] { processor.stepPreset (+1, presetsView->getVisiblePaths()); };
+    saveButton.setTooltip ("Save over the loaded preset, or name a new one");
+    saveButton.onClick = [this] { quickSave(); };
+    for (auto* b : { &prevPreset, &presetName, &nextPreset, &saveButton })
+        addAndMakeVisible (b);
 
     // Pitch wheel springs back to the centre when released.
     pitchWheel.setRange (-8192.0, 8191.0, 1.0);
@@ -94,6 +91,13 @@ PatchedEditor::~PatchedEditor()
 
 void PatchedEditor::timerCallback()
 {
+    const auto name = processor.getCurrentPresetName();
+    if (name != shownPresetName || presetName.getButtonText().isEmpty())
+    {
+        shownPresetName = name;
+        presetName.setButtonText (name.isEmpty() ? juce::String ("(unsaved rack)") : name);
+    }
+
     // Follow the hardware pitch and mod wheels, unless the user is dragging the on-screen ones.
     auto& activity = processor.getMidiActivity();
     const auto counter = activity.wheelCounter.load (std::memory_order_acquire);
@@ -120,28 +124,29 @@ void PatchedEditor::timerCallback()
     }
 }
 
-void PatchedEditor::saveRack()
+void PatchedEditor::quickSave()
 {
-    fileChooser = std::make_unique<juce::FileChooser> ("Save rack", juce::File(), "*.patched");
-    fileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
-        [this] (const juce::FileChooser& fc)
+    const auto path = processor.getCurrentPresetPath();
+    if (path.isNotEmpty() && processor.overwritePreset (path))
+    {
+        saveButton.setButtonText ("Saved");
+        juce::Timer::callAfterDelay (1200, [safe = juce::Component::SafePointer<PatchedEditor> (this)]
         {
-            const auto file = fc.getResult();
-            if (file != juce::File())
-                processor.saveRackPreset (file.withFileExtension ("patched"));
+            if (safe != nullptr)
+                safe->saveButton.setButtonText ("Save");
         });
+        return;
+    }
+    showPresetsTab (true);
 }
 
-void PatchedEditor::loadRack()
+void PatchedEditor::showPresetsTab (bool focusName)
 {
-    fileChooser = std::make_unique<juce::FileChooser> ("Load rack", juce::File(), "*.patched");
-    fileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-        [this] (const juce::FileChooser& fc)
-        {
-            const auto file = fc.getResult();
-            if (file.existsAsFile())
-                processor.loadRackPreset (file);
-        });
+    for (int i = 0; i < tabs.getNumTabs(); ++i)
+        if (tabs.getTabContentComponent (i) == presetsView)
+            tabs.setCurrentTabIndex (i);
+    if (focusName)
+        presetsView->focusSaveName();
 }
 
 void PatchedEditor::paint (juce::Graphics& g)
@@ -156,7 +161,8 @@ void PatchedEditor::paint (juce::Graphics& g)
     g.drawText ("PATCHED", logo.removeFromLeft (150), juce::Justification::centredLeft);
     g.setColour (RackLookAndFeel::panelText.withAlpha (0.6f));
     g.setFont (juce::FontOptions (12.0f));
-    g.drawText ("VIRTUAL RACK SYSTEM", logo.removeFromLeft (180), juce::Justification::centredLeft);
+    if (lfoChips.empty() || lfoChips.front()->getX() > logo.getX() + 190)
+        g.drawText ("VIRTUAL RACK SYSTEM", logo.removeFromLeft (180), juce::Justification::centredLeft);
     g.drawText ("LAYERS", layerMode.getBounds().translated (-62, 0).withWidth (56), juce::Justification::centredRight);
 
     // Performance strip behind the wheels and keys.
@@ -204,15 +210,21 @@ void PatchedEditor::resized()
 
     headerArea = r.removeFromTop (52).reduced (4, 4);
     auto headerButtons = headerArea.reduced (40, 12);
-    loadButton.setBounds (headerButtons.removeFromRight (110));
-    headerButtons.removeFromRight (8);
-    saveButton.setBounds (headerButtons.removeFromRight (110));
+    saveButton.setBounds (headerButtons.removeFromRight (64));
+    headerButtons.removeFromRight (6);
+    nextPreset.setBounds (headerButtons.removeFromRight (26));
+    headerButtons.removeFromRight (2);
+    presetName.setBounds (headerButtons.removeFromRight (190));
+    headerButtons.removeFromRight (2);
+    prevPreset.setBounds (headerButtons.removeFromRight (26));
     headerButtons.removeFromRight (24);
     layerMode.setBounds (headerButtons.removeFromRight (130));
     headerButtons.removeFromRight (72);
+    // LFO chips shrink to plain dots when the window is narrow; the logo needs ~160 px.
+    const int chipWidth = juce::jlimit (24, 62, (headerButtons.getWidth() - 160) / 4 - 2);
     for (int l = (int) lfoChips.size(); --l >= 0;)
     {
-        lfoChips[(size_t) l]->setBounds (headerButtons.removeFromRight (62));
+        lfoChips[(size_t) l]->setBounds (headerButtons.removeFromRight (chipWidth));
         headerButtons.removeFromRight (2);
     }
 

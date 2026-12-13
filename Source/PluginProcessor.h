@@ -4,6 +4,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <map>
 #include "State/RackState.h"
+#include "State/PresetLibrary.h"
 #include "Engine/RackEngine.h"
 #include "Engine/Modulation.h"
 #include "Hosting/PluginHost.h"
@@ -56,6 +57,21 @@ public:
     bool loadRackPreset (const juce::File&);
 
     //==============================================================================
+    // Preset library, message thread only.
+    PresetLibrary& getPresetLibrary();
+    juce::String savePresetAs (const juce::String& name, const juce::String& folder, const juce::StringArray& tags);
+    bool overwritePreset (const juce::String& path);
+    bool loadPreset (const juce::String& path);
+    /** Loads the next (+1) or previous (-1) preset in library order, optionally only within the given list. */
+    bool stepPreset (int delta, const juce::StringArray& withinPaths = {});
+    const juce::String& getCurrentPresetPath() const noexcept   { return currentPresetPath; }
+    juce::String getCurrentPresetName() const;
+    /** Points the "loaded preset" at another file without reloading (after a rename or move). */
+    void setCurrentPreset (const juce::String& path);
+    /** Tells listeners the library changed (renames, tags, folders...). */
+    void notifyPresetsChanged();
+
+    //==============================================================================
     // Racks shown in the UI, in display order. Display order does not change the sound:
     // racks play side by side.
     juce::Array<int> getRackOrder() const;
@@ -104,6 +120,7 @@ public:
         virtual void insertAboutToChange (InsertSlot*) {}
         virtual void effectsChanged (int /*chainId*/) {}
         virtual void modulationChanged() {}
+        virtual void presetsChanged() {}
     };
 
     void addRackListener (Listener* l)  { listeners.add (l); }
@@ -145,6 +162,9 @@ private:
     std::array<int, RackEngine::numSlots> loadGeneration {};
 
     juce::ListenerList<Listener> listeners;
+
+    std::unique_ptr<PresetLibrary> presetLibrary;
+    juce::String currentPresetPath;
 
     void setRackOrder (const juce::Array<int>&);
     void installEffect (int chainId, InsertSlot&, std::unique_ptr<juce::AudioPluginInstance>);

@@ -69,7 +69,7 @@ void RackEngine::routeMidi (const juce::MidiBuffer& input) noexcept
             for (int i = 0; i < numSlots; ++i)
             {
                 const auto& slot = getSlot (i);
-                if (slot.hasPlugin() && slot.acceptsNote (m.getNoteNumber(), m.getVelocity()))
+                if (slot.hasPlugin() && slot.acceptsNote (m.getNoteNumber()))
                     eligible |= LayerRouter::SlotMask (1) << i;
             }
             targets = router.noteOn (m.getChannel(), m.getNoteNumber(), eligible, mode);

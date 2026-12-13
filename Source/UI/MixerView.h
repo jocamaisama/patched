@@ -1,32 +1,38 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "RackKnob.h"
 
 namespace patched
 {
 
-/** The Mixer tab: a channel strip per slot plus the master strip. */
+/** The Mixer tab: a channel strip per rack plus the master strip.
+    (Becomes part of the Effects page in a later build.) */
 class MixerView : public juce::Component,
-                  private juce::Timer
+                  private juce::Timer,
+                  private PatchedProcessor::Listener
 {
 public:
     explicit MixerView (PatchedProcessor&);
+    ~MixerView() override;
 
     void paint (juce::Graphics&) override;
     void resized() override;
 
 private:
     void timerCallback() override;
+    void rackListChanged() override   { rebuild(); }
+    void slotChanged (int) override   { repaint(); }
+    void rebuild();
 
-    using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
 
     struct Strip
     {
-        juce::Slider fader { juce::Slider::LinearVertical, juce::Slider::TextBoxBelow };
-        juce::Slider pan   { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
+        int slot = 0;
+        RackKnob fader { juce::Slider::LinearVertical, juce::Slider::TextBoxBelow };
+        RackKnob pan;
         juce::TextButton mute { "M" }, solo { "S" };
-        std::unique_ptr<SliderAttachment> faderAtt, panAtt;
         std::unique_ptr<ButtonAttachment> muteAtt, soloAtt;
         juce::Rectangle<int> area, meterArea;
         float meter = 0.0f;
@@ -35,10 +41,7 @@ private:
     PatchedProcessor& processor;
     std::vector<std::unique_ptr<Strip>> strips;
 
-    juce::Slider masterFader { juce::Slider::LinearVertical, juce::Slider::TextBoxBelow };
-    std::unique_ptr<SliderAttachment> masterAtt;
-    juce::ComboBox layerMode;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> layerModeAtt;
+    RackKnob masterFader { juce::Slider::LinearVertical, juce::Slider::TextBoxBelow };
     juce::Rectangle<int> masterArea;
 };
 

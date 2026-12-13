@@ -9,7 +9,8 @@ namespace patched
 
 /** PATCHED's main window: header, feature tabs, and the performance strip
     (pitch wheel, mod wheel, keyboard) along the bottom. Fully resizable. */
-class PatchedEditor : public juce::AudioProcessorEditor
+class PatchedEditor : public juce::AudioProcessorEditor,
+                      private juce::Timer
 {
 public:
     explicit PatchedEditor (PatchedProcessor&);
@@ -19,6 +20,7 @@ public:
     void resized() override;
 
 private:
+    void timerCallback() override;
     void saveRack();
     void loadRack();
 
@@ -33,7 +35,12 @@ private:
     juce::MidiKeyboardComponent keyboard;
 
     std::unique_ptr<juce::FileChooser> fileChooser;
-    juce::Rectangle<int> headerArea, perfArea;
+    juce::ComboBox layerMode;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> layerModeAttachment;
+
+    juce::Rectangle<int> headerArea, perfArea, lanesArea;
+    juce::uint32 lastWheelCounter = 0;
+    juce::String lanesSignature;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PatchedEditor)
 };

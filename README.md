@@ -2,7 +2,7 @@
 
 A VST3 instrument that hosts, layers and mixes other VST3 instruments inside one plugin, with a vintage studio rack look.
 
-![Rack tab, phase 0](docs/rack-tab-phase0.png)
+![Rack tab](docs/rack-tab-build1.png)
 
 ## Status: phase 0 (skeleton)
 

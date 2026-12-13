@@ -60,7 +60,8 @@ target_sources(Patched PRIVATE
     Source/UI/SlotFaceplate.cpp
     Source/UI/RackView.cpp
     Source/UI/MixerView.cpp
-    Source/UI/BrowserView.cpp)
+    Source/UI/BrowserView.cpp
+    Source/UI/KeyRangeStrip.cpp)
 
 target_include_directories(Patched PRIVATE Source)
 

@@ -16,7 +16,7 @@ namespace patched
 class RackEngine
 {
 public:
-    static constexpr int numSlots = 8;
+    static constexpr int numSlots = 16;
 
     RackEngine();
     ~RackEngine();

@@ -21,12 +21,8 @@ struct SlotParams
     std::atomic<float>* solo    = nullptr;   // 0 or 1
     std::atomic<float>* keyLow  = nullptr;   // MIDI note 0..127
     std::atomic<float>* keyHigh = nullptr;
-    std::atomic<float>* velLow  = nullptr;   // 1..127
-    std::atomic<float>* velHigh = nullptr;
+    std::atomic<float>* envOn   = nullptr;   // 0 or 1: optional attack/release on top of the plugin's own
     std::atomic<float>* attack  = nullptr;   // seconds
-    std::atomic<float>* hold    = nullptr;
-    std::atomic<float>* decay   = nullptr;
-    std::atomic<float>* sustain = nullptr;   // 0..1
     std::atomic<float>* release = nullptr;
 
     bool isComplete() const noexcept;
@@ -72,8 +68,8 @@ public:
 
     //==============================================================================
     // Audio thread
-    /** True if this slot would accept the note, given its key and velocity range. */
-    bool acceptsNote (int note, int velocity) const noexcept;
+    /** True if this slot would accept the note, given its key range. */
+    bool acceptsNote (int note) const noexcept;
     bool isAudible (bool anySoloed) const noexcept;
     bool isSoloed() const noexcept;
 
@@ -82,6 +78,9 @@ public:
 
     /** Peak level of the last block, for meters. */
     float getPeakLevel() const noexcept    { return peak.load (std::memory_order_relaxed); }
+
+    /** Share of the real-time budget this slot used, 0..1 (smoothed). */
+    float getCpuLoad() const noexcept      { return cpuLoad.load (std::memory_order_relaxed); }
 
 private:
     void updateEnvelopeGate (const juce::MidiMessage& m) noexcept;
@@ -101,9 +100,11 @@ private:
     int heldNotes = 0;
     bool sustainPedalDown = false;
     bool gateOffPending = false;
+    bool envelopeBypassed = true;
 
     juce::SmoothedValue<float> leftGain, rightGain;
     std::atomic<float> peak { 0.0f };
+    std::atomic<float> cpuLoad { 0.0f };
     std::atomic<bool> occupied { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Slot)

@@ -3,6 +3,7 @@
 #include "Engine/LayerRouter.h"
 #include "Engine/RackEngine.h"
 #include "State/RackState.h"
+#include "Parameters.h"
 
 using namespace patched;
 
@@ -12,13 +13,11 @@ namespace
     struct TestSlotValues
     {
         std::atomic<float> gainDb { 0 }, pan { 0 }, mute { 0 }, solo { 0 },
-                           keyLow { 0 }, keyHigh { 127 }, velLow { 1 }, velHigh { 127 },
-                           attack { 0.01f }, hold { 0 }, decay { 0.1f }, sustain { 1 }, release { 0.1f };
+                           keyLow { 0 }, keyHigh { 127 }, envOn { 0 }, attack { 0.01f }, release { 0.1f };
 
         SlotParams bind()
         {
-            return { &gainDb, &pan, &mute, &solo, &keyLow, &keyHigh, &velLow, &velHigh,
-                     &attack, &hold, &decay, &sustain, &release };
+            return { &gainDb, &pan, &mute, &solo, &keyLow, &keyHigh, &envOn, &attack, &release };
         }
     };
 
@@ -84,20 +83,20 @@ struct LayerRouterTests : juce::UnitTest
             expectEquals ((int) r.noteOff (1, 60), 0);
         }
 
-        beginTest ("Round robin cycles through eligible slots");
+        beginTest ("Sequential cycles through eligible slots");
         {
             LayerRouter r;
-            expectEquals ((int) r.noteOn (1, 60, slots013, LayerMode::roundRobin), 0b0001);
-            expectEquals ((int) r.noteOn (1, 61, slots013, LayerMode::roundRobin), 0b0010);
-            expectEquals ((int) r.noteOn (1, 62, slots013, LayerMode::roundRobin), 0b1000);
-            expectEquals ((int) r.noteOn (1, 63, slots013, LayerMode::roundRobin), 0b0001);
+            expectEquals ((int) r.noteOn (1, 60, slots013, LayerMode::sequential), 0b0001);
+            expectEquals ((int) r.noteOn (1, 61, slots013, LayerMode::sequential), 0b0010);
+            expectEquals ((int) r.noteOn (1, 62, slots013, LayerMode::sequential), 0b1000);
+            expectEquals ((int) r.noteOn (1, 63, slots013, LayerMode::sequential), 0b0001);
         }
 
         beginTest ("Note-off goes to the slot that played the note");
         {
             LayerRouter r;
-            r.noteOn (1, 60, slots013, LayerMode::roundRobin);
-            r.noteOn (1, 64, slots013, LayerMode::roundRobin);
+            r.noteOn (1, 60, slots013, LayerMode::sequential);
+            r.noteOn (1, 64, slots013, LayerMode::sequential);
             expectEquals ((int) r.noteOff (1, 64), 0b0010);
             expectEquals ((int) r.noteOff (1, 60), 0b0001);
         }
@@ -125,7 +124,7 @@ struct LayerRouterTests : juce::UnitTest
 //==============================================================================
 struct RackRoutingTests : juce::UnitTest
 {
-    RackRoutingTests() : juce::UnitTest ("Rack routing: splits and velocity layers", "PATCHED") {}
+    RackRoutingTests() : juce::UnitTest ("Rack routing: key splits", "PATCHED") {}
 
     void runTest() override
     {
@@ -134,11 +133,11 @@ struct RackRoutingTests : juce::UnitTest
         for (int i = 0; i < RackEngine::numSlots; ++i)
             engine.setParams (i, values[(size_t) i].bind());
 
-        // Slot 1: bass below middle C. Slot 2: everything from middle C up, soft notes.
-        // Slot 3: everything from middle C up, hard notes.
+        // Rack 1: bass below middle C. Rack 2: middle C and up.
+        // Rack 3: a pad over C3..C5 that overlaps both.
         values[0].keyHigh = 59;
-        values[1].keyLow = 60;  values[1].velHigh = 80;
-        values[2].keyLow = 60;  values[2].velLow = 81;
+        values[1].keyLow = 60;
+        values[2].keyLow = 48;  values[2].keyHigh = 72;
         for (int i = 0; i < 3; ++i)
             engine.getSlot (i).setOccupiedForTesting (true);
 
@@ -152,14 +151,26 @@ struct RackRoutingTests : juce::UnitTest
             expectEquals (countNoteOns (engine.getRoutedMidi (2)), 0);
         }
 
-        beginTest ("Velocity layers");
+        beginTest ("Overlapping ranges layer");
         {
             juce::MidiBuffer in;
             in.addEvent (juce::MidiMessage::noteOn (1, 72, (juce::uint8) 50), 0);
             in.addEvent (juce::MidiMessage::noteOn (1, 74, (juce::uint8) 120), 10);
             engine.routeMidi (in);
-            expectEquals (countNoteOns (engine.getRoutedMidi (1)), 1);
+            expectEquals (countNoteOns (engine.getRoutedMidi (0)), 0);
+            expectEquals (countNoteOns (engine.getRoutedMidi (1)), 2);
             expectEquals (countNoteOns (engine.getRoutedMidi (2)), 1);
+        }
+
+        beginTest ("Reversed handles still work");
+        {
+            values[3].keyLow = 70; values[3].keyHigh = 50;
+            engine.getSlot (3).setOccupiedForTesting (true);
+            juce::MidiBuffer in;
+            in.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+            engine.routeMidi (in);
+            expectEquals (countNoteOns (engine.getRoutedMidi (3)), 1);
+            engine.getSlot (3).setOccupiedForTesting (false);
         }
 
         beginTest ("Empty slots receive no notes");
@@ -232,7 +243,30 @@ struct RackStateTests : juce::UnitTest
     }
 };
 
+//==============================================================================
+struct GainLawTests : juce::UnitTest
+{
+    GainLawTests() : juce::UnitTest ("Gain law", "PATCHED") {}
+
+    void runTest() override
+    {
+        const auto r = params::gainRange();
+
+        beginTest ("Ends of travel");
+        expectEquals (r.convertFrom0to1 (0.0f), params::minGainDb);
+        expectWithinAbsoluteError (r.convertFrom0to1 (1.0f), params::maxGainDb, 0.05f);
+
+        beginTest ("0 dB sits near 63% of the travel");
+        expectWithinAbsoluteError (r.convertTo0to1 (0.0f), 0.63f, 0.01f);
+
+        beginTest ("Round trip");
+        for (float db : { -40.0f, -20.0f, -6.0f, 0.0f, 6.0f })
+            expectWithinAbsoluteError (r.convertFrom0to1 (r.convertTo0to1 (db)), db, 0.01f);
+    }
+};
+
 static AhdsrTests ahdsrTests;
+static GainLawTests gainLawTests;
 static LayerRouterTests layerRouterTests;
 static RackRoutingTests rackRoutingTests;
 static RackStateTests rackStateTests;

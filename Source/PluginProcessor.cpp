@@ -53,8 +53,33 @@ void PatchedProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     uiMidiBlock.clear();
     uiMidi.removeNextBlockOfMessages (uiMidiBlock, numSamples);
     midi.addEvents (uiMidiBlock, 0, numSamples, 0);
+    scanIncomingMidi (midi);
 
     engine.process (buffer, midi);
+}
+
+void PatchedProcessor::scanIncomingMidi (const juce::MidiBuffer& midi) noexcept
+{
+    for (const auto metadata : midi)
+    {
+        const auto m = metadata.getMessage();
+
+        if (m.isPitchWheel())
+        {
+            midiActivity.pitchWheel.store (m.getPitchWheelValue(), std::memory_order_relaxed);
+            midiActivity.wheelCounter.fetch_add (1, std::memory_order_release);
+        }
+        else if (m.isControllerOfType (1))
+        {
+            midiActivity.modWheel.store (m.getControllerValue(), std::memory_order_relaxed);
+            midiActivity.wheelCounter.fetch_add (1, std::memory_order_release);
+        }
+        else if (m.isNoteOn())
+        {
+            midiActivity.lastNoteOn.store (m.getNoteNumber(), std::memory_order_relaxed);
+            midiActivity.noteOnCounter.fetch_add (1, std::memory_order_release);
+        }
+    }
 }
 
 void PatchedProcessor::addUiMidi (const juce::MidiMessage& m)
@@ -145,6 +170,165 @@ void PatchedProcessor::clearSlot (int slot)
 }
 
 //==============================================================================
+static const juce::Identifier racksId ("RACKS"), orderId ("order");
+
+juce::Array<int> PatchedProcessor::getRackOrder() const
+{
+    juce::Array<int> order;
+    const auto racks = parameters.state.getChildWithName (racksId);
+
+    if (racks.isValid())
+    {
+        for (auto& token : juce::StringArray::fromTokens (racks.getProperty (orderId).toString(), ",", {}))
+        {
+            const int slot = token.getIntValue();
+            if (token.isNotEmpty() && juce::isPositiveAndBelow (slot, RackEngine::numSlots) && ! order.contains (slot))
+                order.add (slot);
+        }
+        return order;
+    }
+
+    // Racks saved before display order existed: show every slot that holds something.
+    for (int i = 0; i < RackEngine::numSlots; ++i)
+        if (engine.getSlot (i).hasPlugin() || engine.getSlot (i).missingPluginXml != nullptr)
+            order.add (i);
+
+    if (order.isEmpty())
+        order.add (0);
+    return order;
+}
+
+void PatchedProcessor::setRackOrder (const juce::Array<int>& order)
+{
+    juce::StringArray tokens;
+    for (auto slot : order)
+        tokens.add (juce::String (slot));
+
+    parameters.state.getOrCreateChildWithName (racksId, nullptr).setProperty (orderId, tokens.joinIntoString (","), nullptr);
+    listeners.call ([] (Listener& l) { l.rackListChanged(); });
+}
+
+int PatchedProcessor::addRack()
+{
+    auto order = getRackOrder();
+
+    for (int i = 0; i < RackEngine::numSlots; ++i)
+    {
+        if (! order.contains (i))
+        {
+            clearSlot (i);
+            resetSlotParameters (i);
+            order.add (i);
+            setRackOrder (order);
+            return i;
+        }
+    }
+    return -1;
+}
+
+void PatchedProcessor::resetSlotParameters (int slot)
+{
+    const auto prefix = params::slotId (slot, "");
+
+    for (auto* p : AudioProcessor::getParameters())
+        if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
+            if (ranged->getParameterID().startsWith (prefix))
+                ranged->setValueNotifyingHost (ranged->getDefaultValue());
+}
+
+void PatchedProcessor::removeRack (int slot)
+{
+    auto order = getRackOrder();
+    const int displayIndex = order.indexOf (slot);
+    if (displayIndex < 0)
+        return;
+
+    auto removed = std::make_unique<RemovedRack>();
+    removed->slot = slot;
+    removed->displayIndex = displayIndex;
+    removed->name = engine.getSlot (slot).getDisplayName();
+    {
+        const juce::ScopedLock sl (slotStructureLock);
+        removed->slotXml = RackState::createSlotXml (engine.getSlot (slot));
+    }
+
+    const auto prefix = params::slotId (slot, "");
+    for (auto* p : AudioProcessor::getParameters())
+        if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
+            if (ranged->getParameterID().startsWith (prefix))
+                removed->parameterValues.set (ranged->getParameterID(), ranged->getValue());
+
+    lastRemoved = std::move (removed);
+    ++removalCount;
+
+    clearSlot (slot);
+    resetSlotParameters (slot);
+    order.removeFirstMatchingValue (slot);
+    setRackOrder (order);
+}
+
+juce::String PatchedProcessor::getUndoRemoveName() const
+{
+    return lastRemoved != nullptr ? lastRemoved->name : juce::String();
+}
+
+void PatchedProcessor::undoRemove()
+{
+    if (lastRemoved == nullptr)
+        return;
+
+    auto removed = std::move (lastRemoved);
+    auto order = getRackOrder();
+
+    int slot = removed->slot;
+    if (order.contains (slot))
+    {
+        // That slot was reused since: put the rack back in a free one.
+        slot = -1;
+        for (int i = 0; i < RackEngine::numSlots && slot < 0; ++i)
+            if (! order.contains (i))
+                slot = i;
+        if (slot < 0)
+            return;
+    }
+
+    for (auto* p : AudioProcessor::getParameters())
+        if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
+        {
+            auto id = ranged->getParameterID();
+            const auto oldPrefix = params::slotId (removed->slot, "");
+            if (! id.startsWith (params::slotId (slot, "")))
+                continue;
+            const auto oldId = oldPrefix + id.fromFirstOccurrenceOf ("_", false, false);
+            if (auto* v = removed->parameterValues.getVarPointer (oldId))
+                ranged->setValueNotifyingHost ((float) *v);
+        }
+
+    order.insert (juce::jlimit (0, order.size(), removed->displayIndex), slot);
+    setRackOrder (order);
+
+    if (removed->slotXml != nullptr)
+    {
+        removed->slotXml->setAttribute ("index", slot);
+        juce::XmlElement wrapper ("SLOTS");
+        wrapper.addChildElement (new juce::XmlElement (*removed->slotXml));
+        for (auto& entry : RackState::parseSlotsXml (wrapper))
+            loadPluginIntoSlot (entry.index, entry.description, std::move (entry.pluginState),
+                                std::move (entry.originalXml), {});
+    }
+}
+
+void PatchedProcessor::moveRack (int slot, int newDisplayIndex)
+{
+    auto order = getRackOrder();
+    const int from = order.indexOf (slot);
+    if (from < 0)
+        return;
+    order.move (from, juce::jlimit (0, order.size() - 1, newDisplayIndex));
+    setRackOrder (order);
+}
+
+//==============================================================================
 std::unique_ptr<juce::XmlElement> PatchedProcessor::createRackXml()
 {
     auto root = std::make_unique<juce::XmlElement> ("PATCHED");
@@ -175,6 +359,8 @@ void PatchedProcessor::restoreRackXml (const juce::XmlElement& root)
         return;
     }
 
+    lastRemoved.reset();
+
     if (auto* paramsXml = root.getChildByName (parameters.state.getType()))
         parameters.replaceState (juce::ValueTree::fromXml (*paramsXml));
 
@@ -185,6 +371,8 @@ void PatchedProcessor::restoreRackXml (const juce::XmlElement& root)
         for (auto& entry : RackState::parseSlotsXml (*slotsXml))
             loadPluginIntoSlot (entry.index, entry.description, std::move (entry.pluginState),
                                 std::move (entry.originalXml), {});
+
+    listeners.call ([] (Listener& l) { l.rackListChanged(); });
 }
 
 void PatchedProcessor::getStateInformation (juce::MemoryBlock& destData)

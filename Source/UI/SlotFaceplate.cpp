@@ -22,43 +22,80 @@ PluginWindow::PluginWindow (juce::AudioPluginInstance& plugin, std::function<voi
 }
 
 //==============================================================================
-SlotFaceplate::SlotFaceplate (PatchedProcessor& p, int slotIndex) : processor (p), index (slotIndex)
+void RemoveRackButton::paintButton (juce::Graphics& g, bool over, bool down)
+{
+    auto r = getLocalBounds().toFloat().reduced (1.0f);
+    const auto base = over ? juce::Colour (0xffd9473b) : juce::Colour (0xff2a2a2d);
+    g.setColour (down ? base.darker (0.3f) : base);
+    g.fillEllipse (r);
+    g.setColour (juce::Colours::black.withAlpha (0.8f));
+    g.drawEllipse (r, 1.0f);
+
+    const float k = r.getWidth() * 0.27f;
+    const auto c = r.getCentre();
+    g.setColour (RackLookAndFeel::panelText);
+    g.drawLine (c.x - k, c.y - k, c.x + k, c.y + k, 1.8f);
+    g.drawLine (c.x - k, c.y + k, c.x + k, c.y - k, 1.8f);
+}
+
+//==============================================================================
+SlotFaceplate::SlotFaceplate (PatchedProcessor& p, int slotIndex)
+    : processor (p), index (slotIndex), keyRange (p, slotIndex)
 {
     auto& state = processor.getParameters();
 
-    const std::pair<const char*, const char*> knobDefs[] = {
-        { "gain", "GAIN" }, { "pan", "PAN" },
-        { "attack", "A" }, { "hold", "H" }, { "decay", "D" }, { "sustain", "S" }, { "release", "R" },
-        { "keyLow", "KEY LO" }, { "keyHigh", "KEY HI" }, { "velLow", "VEL LO" }, { "velHigh", "VEL HI" }
+    const std::tuple<Knob*, const char*, const char*> knobDefs[] = {
+        { &gain, "gain", "GAIN" }, { &pan, "pan", "PAN" }, { &attack, "attack", "ATTACK" }, { &release, "release", "RELEASE" }
     };
 
-    for (auto& [id, caption] : knobDefs)
+    for (auto& [knob, id, caption] : knobDefs)
     {
-        auto k = std::make_unique<Knob>();
-        k->caption = caption;
-        k->slider.setPopupDisplayEnabled (true, true, this);
-        k->slider.setColour (juce::Slider::thumbColourId, juce::Colour (0xffffb347));
-        k->attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
-            state, params::slotId (index, id), k->slider);
-        addAndMakeVisible (k->slider);
-        knobs.push_back (std::move (k));
+        knob->caption = caption;
+        knob->slider.attach (state, params::slotId (index, id));
+        addAndMakeVisible (knob->slider);
     }
 
-    for (auto* b : { &loadButton, &editButton, &clearButton, &muteButton, &soloButton })
+    for (auto* b : { &loadButton, &editButton, &clearButton, &muteButton, &soloButton, &envButton, &learnButton })
         addAndMakeVisible (b);
+
+    addAndMakeVisible (removeButton);
+    addAndMakeVisible (keyRange);
 
     muteButton.setClickingTogglesState (true);
     soloButton.setClickingTogglesState (true);
+    envButton.setClickingTogglesState (true);
     muteButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffff5a4a));
     soloButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffffd84a));
+    envButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff59ff7a));
+    learnButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff59c8ff));
+
     muteAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (state, params::slotId (index, "mute"), muteButton);
     soloAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (state, params::slotId (index, "solo"), soloButton);
+    envAttachment  = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (state, params::slotId (index, "envOn"), envButton);
 
-    loadButton.onClick  = [this] { showLoadMenu(); };
-    editButton.onClick  = [this] { togglePluginWindow(); };
-    clearButton.onClick = [this] { processor.clearSlot (index); };
+    envButton.setTooltip ("Optional attack and release on top of the plugin's own envelope. Off by default.");
+    learnButton.setTooltip ("Play the lowest key, then the highest key, to set this rack's key range.");
+    clearButton.setTooltip ("Unload the plugin but keep this rack.");
+
+    loadButton.onClick   = [this] { showLoadMenu(); };
+    editButton.onClick   = [this] { togglePluginWindow(); };
+    clearButton.onClick  = [this] { processor.clearSlot (index); };
+    envButton.onStateChange = [this] { updateEnvelopeControls(); };
+    removeButton.onClick = [this]
+    {
+        // The faceplate is deleted when the rack list changes, so finish via the message loop.
+        juce::MessageManager::callAsync ([&proc = processor, slot = index] { proc.removeRack (slot); });
+    };
+
+    learnButton.onClick = [this]
+    {
+        if (keyRange.isLearning()) keyRange.cancelLearn();
+        else                       keyRange.startLearn();
+    };
+    keyRange.onLearnStateChanged = [this] (bool on) { learnButton.setToggleState (on, juce::dontSendNotification); };
 
     refresh();
+    updateEnvelopeControls();
     startTimerHz (20);
 }
 
@@ -67,10 +104,19 @@ SlotFaceplate::~SlotFaceplate()
     pluginWindow.reset();
 }
 
+void SlotFaceplate::updateEnvelopeControls()
+{
+    const bool on = envButton.getToggleState();
+    attack.slider.setEnabled (on);
+    release.slider.setEnabled (on);
+    repaint();
+}
+
 void SlotFaceplate::refresh()
 {
     const auto& slot = processor.getEngine().getSlot (index);
     plateColour = RackLookAndFeel::colourForName (slot.hasPlugin() ? slot.getDisplayName() : juce::String());
+    keyRange.setAccentColour (plateColour.withSaturation (0.75f).withBrightness (0.85f));
     editButton.setEnabled (slot.hasPlugin());
     clearButton.setEnabled (slot.hasPlugin() || slot.missingPluginXml != nullptr);
     repaint();
@@ -78,13 +124,21 @@ void SlotFaceplate::refresh()
 
 void SlotFaceplate::timerCallback()
 {
-    const float newLevel = processor.getEngine().getSlot (index).getPeakLevel();
+    const auto& slot = processor.getEngine().getSlot (index);
+    const float newLevel = slot.getPeakLevel();
     const float shown = juce::jmax (newLevel, ledLevel * 0.85f);
 
     if (std::abs (shown - ledLevel) > 0.01f)
     {
         ledLevel = shown;
         repaint (ledArea.toNearestInt().expanded (8));
+    }
+
+    const float cpu = slot.getCpuLoad();
+    if (std::abs (cpu - cpuShown) > 0.002f)
+    {
+        cpuShown = cpu;
+        repaint (cpuArea.toNearestInt().expanded (2));
     }
 }
 
@@ -94,7 +148,7 @@ void SlotFaceplate::showLoadMenu()
     const auto instruments = processor.getHost().getInstruments();
 
     if (instruments.isEmpty())
-        menu.addItem (-1, "No instruments found: scan in the Browser tab", false);
+        menu.addItem (-1, "No instruments found: scan in the Plugin Scanner tab", false);
 
     std::map<juce::String, juce::PopupMenu> byVendor;
     for (int i = 0; i < instruments.size(); ++i)
@@ -139,47 +193,72 @@ void SlotFaceplate::togglePluginWindow()
 }
 
 //==============================================================================
-static juce::String noteName (float note)
-{
-    return juce::MidiMessage::getMidiNoteName ((int) note, true, true, 4);
-}
-
 void SlotFaceplate::paint (juce::Graphics& g)
 {
     auto r = getLocalBounds().toFloat().reduced (2.0f, 2.0f);
     RackLookAndFeel::drawFaceplate (g, r, plateColour);
 
     const auto& slot = processor.getEngine().getSlot (index);
-    auto& state = processor.getParameters();
-    const auto value = [&] (const char* id) { return state.getRawParameterValue (params::slotId (index, id))->load(); };
 
     juce::StringArray lines;
-    lines.add (juce::String (index + 1).paddedLeft ('0', 2) + "  " + slot.getDisplayName().toUpperCase());
-    lines.add ("KEYS " + noteName (value ("keyLow")) + "-" + noteName (value ("keyHigh"))
-               + "  VEL " + juce::String ((int) value ("velLow")) + "-" + juce::String ((int) value ("velHigh")));
-    lines.add (statusText);
+    lines.add (slot.getDisplayName().toUpperCase());
+    lines.add (statusText.isNotEmpty() ? statusText : juce::String (slot.hasPlugin() ? "READY" : "PRESS LOAD"));
     RackLookAndFeel::drawLcd (g, lcdArea, lines);
 
     RackLookAndFeel::drawLed (g, ledArea, juce::Colour (0xff59ff7a), juce::jmin (1.0f, ledLevel * 4.0f));
 
+    // CPU meter: an LCD readout with a bar.
+    {
+        auto c = cpuArea;
+        g.setColour (juce::Colours::black);
+        g.fillRoundedRectangle (c, 2.0f);
+        auto inner = c.reduced (3.0f);
+        auto bar = inner.removeFromBottom (5.0f);
+        const float pct = cpuShown * 100.0f;
+        const auto barColour = pct > 50 ? juce::Colour (0xffff4a3a) : pct > 20 ? juce::Colour (0xffffd84a) : RackLookAndFeel::lcdText;
+        g.setColour (barColour.withAlpha (0.2f));
+        g.fillRect (bar);
+        g.setColour (barColour);
+        g.fillRect (bar.withWidth (bar.getWidth() * juce::jlimit (0.0f, 1.0f, cpuShown)));
+        g.setFont (RackLookAndFeel::lcdFont (11.0f));
+        g.drawText ("CPU " + juce::String (pct, pct < 10 ? 1 : 0) + "%", inner, juce::Justification::centred, false);
+    }
+
+    // Envelope panel outline, dimmed when the envelope is off.
+    g.setColour (juce::Colours::black.withAlpha (envButton.getToggleState() ? 0.35f : 0.15f));
+    g.drawRoundedRectangle (envPanel, 4.0f, 1.0f);
+
     // Knob captions, engraved look.
     g.setFont (juce::FontOptions (10.5f, juce::Font::bold));
-    for (auto& k : knobs)
+    for (auto* k : { &gain, &pan, &attack, &release })
     {
-        auto cap = k->slider.getBounds().toFloat().withY ((float) k->slider.getBottom() - 2.0f).withHeight (14.0f);
-        g.setColour (juce::Colours::black.withAlpha (0.5f));
+        auto cap = k->slider.getBounds().toFloat().withY ((float) k->slider.getBottom() - 1.0f).withHeight (13.0f);
+        const float alpha = k->slider.isEnabled() ? 1.0f : 0.4f;
+        g.setColour (juce::Colours::black.withAlpha (0.5f * alpha));
         g.drawText (k->caption, cap.translated (0, 1), juce::Justification::centred);
-        g.setColour (RackLookAndFeel::panelText);
+        g.setColour (RackLookAndFeel::panelText.withAlpha (alpha));
         g.drawText (k->caption, cap, juce::Justification::centred);
     }
+
+    g.setColour (RackLookAndFeel::panelText.withAlpha (0.8f));
+    g.drawText ("KEY RANGE", learnButton.getBounds().toFloat().translated (0, -14.0f).withHeight (12.0f), juce::Justification::centred);
 }
 
 void SlotFaceplate::resized()
 {
-    auto r = getLocalBounds().reduced (34, 10); // leave room for the rack ears
+    auto all = getLocalBounds().reduced (34, 8); // room for the rack ears
 
-    auto left = r.removeFromLeft (juce::jmin (300, r.getWidth() / 3));
-    lcdArea = left.removeFromTop (58).toFloat();
+    removeButton.setBounds (getWidth() - 27, 5, 20, 20);
+
+    // Bottom: key range strip with its Learn button.
+    auto bottom = all.removeFromBottom (42);
+    learnButton.setBounds (bottom.removeFromLeft (64).removeFromBottom (24));
+    bottom.removeFromLeft (10);
+    keyRange.setBounds (bottom);
+    all.removeFromBottom (6);
+
+    auto left = all.removeFromLeft (juce::jmin (300, all.getWidth() / 3));
+    lcdArea = left.removeFromTop (44).toFloat();
     left.removeFromTop (8);
 
     auto buttons = left.removeFromTop (26);
@@ -189,16 +268,25 @@ void SlotFaceplate::resized()
         b->setBounds (buttons.removeFromLeft (bw));
         buttons.removeFromLeft (4);
     }
+    ledArea = juce::Rectangle<float> ((float) lcdArea.getRight() + 8.0f, lcdArea.getY() + 4.0f, 10.0f, 10.0f);
 
-    ledArea = left.removeFromTop (20).withSizeKeepingCentre (10, 10).withX (left.getX() + 2).toFloat();
+    all.removeFromLeft (24);
+    cpuArea = all.removeFromRight (90).withSizeKeepingCentre (90, 34).toFloat();
+    all.removeFromRight (16);
 
-    r.removeFromLeft (16);
-    auto knobRow = r.withTrimmedBottom (14);
-    const int knobW = juce::jmax (40, knobRow.getWidth() / (int) knobs.size());
-    const int knobSize = juce::jmin (knobW, knobRow.getHeight());
+    const int knobSize = juce::jmin (70, all.getHeight() - 14);
+    auto place = [&] (Knob& k, juce::Rectangle<int> area) { k.slider.setBounds (area.withTrimmedBottom (14).withSizeKeepingCentre (knobSize, knobSize)); };
 
-    for (auto& k : knobs)
-        k->slider.setBounds (knobRow.removeFromLeft (knobW).withSizeKeepingCentre (knobSize, knobSize));
+    place (gain, all.removeFromLeft (knobSize + 20));
+    place (pan, all.removeFromLeft (knobSize + 20));
+    all.removeFromLeft (16);
+
+    auto env = all.removeFromLeft (juce::jmin (all.getWidth(), 2 * (knobSize + 20) + 70));
+    envPanel = env.toFloat().reduced (0.0f, 2.0f);
+    auto envInner = env.reduced (8, 6);
+    envButton.setBounds (envInner.removeFromLeft (54).withSizeKeepingCentre (54, 24));
+    place (attack, envInner.removeFromLeft (knobSize + 16));
+    place (release, envInner.removeFromLeft (knobSize + 16));
 }
 
 } // namespace patched

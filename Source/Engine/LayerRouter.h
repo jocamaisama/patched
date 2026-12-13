@@ -11,8 +11,8 @@ namespace patched
 enum class LayerMode
 {
     all = 0,      // every eligible slot plays (classic layering)
-    roundRobin,   // eligible slots take turns
-    random        // one eligible slot, picked at random
+    random,       // one eligible slot, picked at random
+    sequential    // eligible slots take turns, in order
 };
 
 /** Decides which slots receive each note, and remembers who owns it so the

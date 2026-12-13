@@ -2,6 +2,7 @@
 #include "BrowserView.h"
 #include "MixerView.h"
 #include "RackView.h"
+#include "Parameters.h"
 
 namespace patched
 {
@@ -30,10 +31,10 @@ PatchedEditor::PatchedEditor (PatchedProcessor& p)
     const auto tabColour = juce::Colour (0xff1f2024);
     tabs.addTab ("Rack",       tabColour, new RackView (p), true);
     tabs.addTab ("Mixer",      tabColour, new MixerView (p), true);
-    tabs.addTab ("Modulation", tabColour, new ComingSoon ("MODULATION: PHASE 2"), true);
-    tabs.addTab ("Effects",    tabColour, new ComingSoon ("INSERTS + SENDS: PHASE 2"), true);
-    tabs.addTab ("Sampler",    tabColour, new ComingSoon ("NATIVE SAMPLER: PHASE 4"), true);
-    tabs.addTab ("Browser",    tabColour, new BrowserView (p), true);
+    tabs.addTab ("Effects",    tabColour, new ComingSoon ("EFFECTS + SENDS: COMING IN BUILD 3"), true);
+    tabs.addTab ("Modulation", tabColour, new ComingSoon ("LFOS: COMING IN BUILD 4"), true);
+    tabs.addTab ("Presets",    tabColour, new ComingSoon ("PRESET LIBRARY: COMING IN BUILD 5"), true);
+    tabs.addTab ("Plugin Scanner", tabColour, new BrowserView (p), true);
     tabs.setTabBarDepth (34);
     tabs.setOutline (0);
     addAndMakeVisible (tabs);
@@ -67,6 +68,14 @@ PatchedEditor::PatchedEditor (PatchedProcessor& p)
     keyboard.setLowestVisibleKey (36);
     addAndMakeVisible (keyboard);
 
+    layerMode.addItemList ({ "All", "Random", "Sequential" }, 1);
+    layerMode.setTooltip ("How notes are shared between racks: all at once, one at random, or in turn");
+    layerModeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
+        p.getParameters(), params::layerMode, layerMode);
+    addAndMakeVisible (layerMode);
+
+    startTimerHz (30);
+
     setResizable (true, true);
     setResizeLimits (900, 600, 2560, 1600);
     setSize (1180, 780);
@@ -75,6 +84,34 @@ PatchedEditor::PatchedEditor (PatchedProcessor& p)
 PatchedEditor::~PatchedEditor()
 {
     setLookAndFeel (nullptr);
+}
+
+void PatchedEditor::timerCallback()
+{
+    // Follow the hardware pitch and mod wheels, unless the user is dragging the on-screen ones.
+    auto& activity = processor.getMidiActivity();
+    const auto counter = activity.wheelCounter.load (std::memory_order_acquire);
+    if (counter != lastWheelCounter)
+    {
+        lastWheelCounter = counter;
+        if (! pitchWheel.isMouseButtonDown())
+            pitchWheel.setValue (activity.pitchWheel.load() - 8192, juce::dontSendNotification);
+        if (! modWheel.isMouseButtonDown())
+            modWheel.setValue (activity.modWheel.load(), juce::dontSendNotification);
+    }
+
+    // Repaint the key-range lanes over the keyboard only when a range or rack changed.
+    juce::String signature;
+    auto& state = processor.getParameters();
+    for (auto slot : processor.getRackOrder())
+        signature << slot << ':' << (int) state.getRawParameterValue (params::slotId (slot, "keyLow"))->load()
+                  << '-' << (int) state.getRawParameterValue (params::slotId (slot, "keyHigh"))->load()
+                  << (processor.getEngine().getSlot (slot).hasPlugin() ? "p" : "e") << ';';
+    if (signature != lanesSignature)
+    {
+        lanesSignature = signature;
+        repaint (lanesArea);
+    }
 }
 
 void PatchedEditor::saveRack()
@@ -114,9 +151,41 @@ void PatchedEditor::paint (juce::Graphics& g)
     g.setColour (RackLookAndFeel::panelText.withAlpha (0.6f));
     g.setFont (juce::FontOptions (12.0f));
     g.drawText ("VIRTUAL RACK SYSTEM", logo.removeFromLeft (180), juce::Justification::centredLeft);
+    g.drawText ("LAYERS", layerMode.getBounds().translated (-62, 0).withWidth (56), juce::Justification::centredRight);
 
     // Performance strip behind the wheels and keys.
     RackLookAndFeel::drawFaceplate (g, perfArea.toFloat(), juce::Colour (0xff2e3035));
+    g.setColour (RackLookAndFeel::panelText.withAlpha (0.7f));
+    g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+    // One coloured lane per rack showing its key range on the keyboard below.
+    {
+        const auto order = processor.getRackOrder();
+        auto& state = processor.getParameters();
+        const float laneH = juce::jlimit (2.0f, 5.0f, (float) lanesArea.getHeight() / (float) juce::jmax (1, order.size()));
+        float y = (float) lanesArea.getY();
+
+        g.setColour (juce::Colours::black.withAlpha (0.5f));
+        g.fillRect (lanesArea);
+
+        for (auto slot : order)
+        {
+            const auto& s = processor.getEngine().getSlot (slot);
+            const int lo = (int) state.getRawParameterValue (params::slotId (slot, "keyLow"))->load();
+            const int hi = (int) state.getRawParameterValue (params::slotId (slot, "keyHigh"))->load();
+            const auto colour = RackLookAndFeel::colourForName (s.hasPlugin() ? s.getDisplayName() : juce::String())
+                                    .withSaturation (0.75f).withBrightness (0.9f);
+
+            const float x1 = (float) keyboard.getX() + keyboard.getRectangleForKey (juce::jlimit (0, 127, juce::jmin (lo, hi))).getX();
+            const auto hiRect = keyboard.getRectangleForKey (juce::jlimit (0, 127, juce::jmax (lo, hi)));
+            const float x2 = (float) keyboard.getX() + hiRect.getRight();
+
+            g.setColour (colour.withAlpha (s.hasPlugin() ? 1.0f : 0.35f));
+            g.fillRect (juce::Rectangle<float> (juce::jmax ((float) keyboard.getX(), x1), y, x2 - x1, laneH - 1.0f)
+                            .getIntersection (lanesArea.toFloat()));
+            y += laneH;
+        }
+    }
+
     g.setColour (RackLookAndFeel::panelText.withAlpha (0.7f));
     g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
     g.drawText ("PITCH", pitchWheel.getBounds().withY (perfArea.getBottom() - 16).withHeight (14), juce::Justification::centred);
@@ -132,6 +201,8 @@ void PatchedEditor::resized()
     loadButton.setBounds (headerButtons.removeFromRight (110));
     headerButtons.removeFromRight (8);
     saveButton.setBounds (headerButtons.removeFromRight (110));
+    headerButtons.removeFromRight (24);
+    layerMode.setBounds (headerButtons.removeFromRight (130));
 
     perfArea = r.removeFromBottom (juce::jlimit (110, 180, getHeight() / 5)).reduced (4, 4);
     auto perf = perfArea.reduced (36, 10);
@@ -139,6 +210,8 @@ void PatchedEditor::resized()
     pitchWheel.setBounds (wheels.removeFromLeft (45).reduced (6, 0));
     modWheel.setBounds (wheels.reduced (6, 0));
     perf.removeFromLeft (10);
+    lanesArea = perf.removeFromTop (18);
+    perf.removeFromTop (2);
     keyboard.setBounds (perf);
     keyboard.setKeyWidth (juce::jlimit (12.0f, 30.0f, (float) perf.getWidth() / 52.0f));
 

@@ -52,12 +52,42 @@ public:
     bool saveRackPreset (const juce::File&);
     bool loadRackPreset (const juce::File&);
 
+    //==============================================================================
+    // Racks shown in the UI, in display order. Display order does not change the sound:
+    // racks play side by side.
+    juce::Array<int> getRackOrder() const;
+    /** Shows a new empty rack. Returns its slot, or -1 if all slots are in use. */
+    int addRack();
+    /** Removes a rack and keeps what is needed to undo it. */
+    void removeRack (int slot);
+    bool canUndoRemove() const noexcept    { return lastRemoved != nullptr; }
+    int getRemovalCount() const noexcept   { return removalCount; }
+    juce::String getUndoRemoveName() const;
+    void undoRemove();
+    void moveRack (int slot, int newDisplayIndex);
+
+    /** Resets a slot's parameters to their defaults. */
+    void resetSlotParameters (int slot);
+
+    //==============================================================================
+    // What the audio thread saw on the incoming MIDI, for the UI.
+    struct MidiActivity
+    {
+        std::atomic<int> pitchWheel { 8192 };      // 0..16383
+        std::atomic<int> modWheel { 0 };           // 0..127
+        std::atomic<juce::uint32> wheelCounter { 0 };
+        std::atomic<int> lastNoteOn { -1 };
+        std::atomic<juce::uint32> noteOnCounter { 0 };
+    };
+    MidiActivity& getMidiActivity() noexcept   { return midiActivity; }
+
     struct Listener
     {
         virtual ~Listener() = default;
         /** Close anything that refers to this slot's plugin (its editor window, for example). */
         virtual void slotAboutToChange (int /*slot*/) {}
         virtual void slotChanged (int /*slot*/) {}
+        virtual void rackListChanged() {}
     };
 
     void addRackListener (Listener* l)  { listeners.add (l); }
@@ -92,6 +122,20 @@ private:
     std::array<int, RackEngine::numSlots> loadGeneration {};
 
     juce::ListenerList<Listener> listeners;
+
+    void setRackOrder (const juce::Array<int>&);
+    void scanIncomingMidi (const juce::MidiBuffer&) noexcept;
+
+    struct RemovedRack
+    {
+        int slot = -1, displayIndex = 0;
+        juce::String name;
+        std::unique_ptr<juce::XmlElement> slotXml;
+        juce::NamedValueSet parameterValues;
+    };
+    std::unique_ptr<RemovedRack> lastRemoved;
+    int removalCount = 0;
+    MidiActivity midiActivity;
 
     /** Async callbacks hold a weak_ptr to this, so they do nothing once PATCHED is gone. */
     std::shared_ptr<int> lifetimeToken = std::make_shared<int> (0);

@@ -35,7 +35,7 @@ LayerRouter::SlotMask LayerRouter::noteOn (int channel, int note, SlotMask eligi
                 chosen = eligible;
                 break;
 
-            case LayerMode::roundRobin:
+            case LayerMode::sequential:
             {
                 // Next eligible slot at or after the cursor, wrapping around.
                 for (int i = 0; i < maxSlots; ++i)

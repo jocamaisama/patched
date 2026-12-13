@@ -2,6 +2,8 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "PluginProcessor.h"
+#include "KeyRangeStrip.h"
+#include "RackKnob.h"
 
 namespace patched
 {
@@ -17,6 +19,14 @@ private:
     std::function<void()> onClose;
 };
 
+/** The round X in a rack's top-right corner. */
+class RemoveRackButton : public juce::Button
+{
+public:
+    RemoveRackButton() : juce::Button ("Remove rack") { setTooltip ("Remove this rack"); }
+    void paintButton (juce::Graphics&, bool over, bool down) override;
+};
+
 /** One rack unit: the faceplate for a single slot. */
 class SlotFaceplate : public juce::Component,
                       private juce::Timer
@@ -28,37 +38,41 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
+    int getSlotIndex() const noexcept   { return index; }
+
     /** Called by the rack before the slot's plugin is replaced. */
     void closePluginWindow()   { pluginWindow.reset(); }
     void refresh();
 
-    static constexpr int preferredHeight = 132;
+    static constexpr int preferredHeight = 168;
 
 private:
     void timerCallback() override;
     void showLoadMenu();
     void togglePluginWindow();
+    void updateEnvelopeControls();
 
     struct Knob
     {
-        juce::Slider slider { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
+        RackKnob slider;
         juce::String caption;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
     };
 
     PatchedProcessor& processor;
     const int index;
 
-    std::vector<std::unique_ptr<Knob>> knobs;
+    Knob gain, pan, attack, release;
     juce::TextButton loadButton { "Load" }, editButton { "Edit" }, clearButton { "Clear" };
-    juce::TextButton muteButton { "M" }, soloButton { "S" };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> muteAttachment, soloAttachment;
+    juce::TextButton muteButton { "M" }, soloButton { "S" }, envButton { "Env" }, learnButton { "Learn" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> muteAttachment, soloAttachment, envAttachment;
+    RemoveRackButton removeButton;
+    KeyRangeStrip keyRange;
 
     std::unique_ptr<PluginWindow> pluginWindow;
 
-    juce::Rectangle<float> lcdArea, ledArea;
+    juce::Rectangle<float> lcdArea, ledArea, cpuArea, envPanel;
     juce::String statusText;
-    float ledLevel = 0.0f;
+    float ledLevel = 0.0f, cpuShown = 0.0f;
     juce::Colour plateColour;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SlotFaceplate)

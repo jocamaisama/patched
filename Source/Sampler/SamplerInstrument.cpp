@@ -1,4 +1,5 @@
 #include "SamplerInstrument.h"
+#include "State/PresetLibrary.h"
 
 namespace patched
 {
@@ -583,7 +584,11 @@ void SamplerInstrument::setStateInformation (const void* data, int size)
     if (xml == nullptr || ! xml->hasTagName ("PATCHED_SAMPLER"))
         return;
 
-    const auto file = juce::File (xml->getStringAttribute ("sampleFile"));
+    auto file = juce::File (xml->getStringAttribute ("sampleFile"));
+    // A preset made on another computer: look for its sample in this library's Samples folder.
+    if (! file.existsAsFile() && file.getFileName().isNotEmpty())
+        if (auto local = PresetLibrary::defaultRoot().getChildFile ("Samples").getChildFile (file.getFileName()); local.existsAsFile())
+            file = local;
     if (file == sampleFile && hasSample())
     {
         // Same sample already loaded (e.g. undoing a knob move): keep it.

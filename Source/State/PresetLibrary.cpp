@@ -1,4 +1,5 @@
 #include "PresetLibrary.h"
+#include <juce_audio_processors/juce_audio_processors.h>
 
 namespace patched
 {
@@ -286,6 +287,89 @@ juce::String PresetLibrary::importFile (const juce::File& source, const juce::St
         name = sanitiseName (source.getFileNameWithoutExtension()) + " " + juce::String (n);
 
     return save (name, folder, {}, *xml);
+}
+
+//==============================================================================
+bool PresetLibrary::isLibrarySample (const juce::File& f) const
+{
+    return f.isAChildOf (getSamplesFolder());
+}
+
+juce::File PresetLibrary::importSample (const juce::File& source) const
+{
+    if (! source.existsAsFile() || isLibrarySample (source))
+        return source;
+
+    // Name by content, so the same audio is stored once however often it is used.
+    juce::String hash;
+    {
+        juce::FileInputStream in (source);
+        if (! in.openedOk())
+            return source;
+        // 64-bit FNV-1a over the whole file: plenty to tell samples apart.
+        juce::uint64 h = 1469598103934665603ull;
+        juce::HeapBlock<char> buffer (65536);
+        for (;;)
+        {
+            const auto n = in.read (buffer.get(), 65536);
+            if (n <= 0)
+                break;
+            for (int i = 0; i < n; ++i)
+                h = (h ^ (juce::uint8) buffer[i]) * 1099511628211ull;
+        }
+        hash = juce::String::toHexString ((juce::int64) h).paddedLeft ('0', 16).substring (0, 10);
+    }
+
+    const auto folder = getSamplesFolder();
+    if (! folder.createDirectory())
+        return source;
+
+    const auto copy = folder.getChildFile (sanitiseName (source.getFileNameWithoutExtension()) + "_" + hash
+                                           + source.getFileExtension());
+    if (copy.existsAsFile() || source.copyFileTo (copy))
+        return copy;
+    return source;
+}
+
+juce::StringArray PresetLibrary::samplesUsedBy (const juce::XmlElement& preset)
+{
+    juce::StringArray files;
+    if (auto* slots = preset.getChildByName ("SLOTS"))
+        for (auto* slot : slots->getChildWithTagNameIterator ("SLOT"))
+            if (auto* state = slot->getChildByName ("STATE"))
+            {
+                juce::MemoryBlock block;
+                if (! block.fromBase64Encoding (state->getAllSubText().trim()))
+                    continue;
+                if (auto xml = juce::AudioProcessor::getXmlFromBinary (block.getData(), (int) block.getSize()))
+                    if (xml->hasTagName ("PATCHED_SAMPLER"))
+                        files.addIfNotAlreadyThere (xml->getStringAttribute ("sampleFile"));
+            }
+    files.removeEmptyStrings();
+    return files;
+}
+
+int PresetLibrary::removeUnusedSamples (const juce::StringArray& keep) const
+{
+    const auto folder = getSamplesFolder();
+    if (! folder.isDirectory())
+        return 0;
+
+    // Count what every remaining preset uses (by file name, so a moved library still matches).
+    juce::StringArray used;
+    for (auto& p : presets)
+        if (auto xml = juce::XmlDocument::parse (fileFor (p.path)))
+            for (auto& f : samplesUsedBy (*xml))
+                used.addIfNotAlreadyThere (juce::File::createFileWithoutCheckingPath (f).getFileName());
+    for (auto& f : keep)
+        used.addIfNotAlreadyThere (juce::File::createFileWithoutCheckingPath (f).getFileName());
+
+    int removed = 0;
+    for (const auto& entry : juce::RangedDirectoryIterator (folder, false, "*", juce::File::findFiles))
+        if (! used.contains (entry.getFile().getFileName()))
+            if (entry.getFile().moveToTrash() || entry.getFile().deleteFile())
+                ++removed;
+    return removed;
 }
 
 } // namespace patched

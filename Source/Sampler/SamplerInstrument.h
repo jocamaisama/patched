@@ -45,6 +45,8 @@ public:
     void setSample (juce::AudioBuffer<float> audio, double sampleRate, const juce::String& name,
                     const juce::File& source = {}, bool analyse = true);
     void clearSample();
+    /** Points at a copy of the same audio (e.g. in the preset library) without reloading. */
+    void relinkSampleFile (const juce::File& f)           { sampleFile = f; }
 
     bool hasSample() const noexcept                       { return sampleLength.load() > 0; }
     juce::String getSampleName() const                    { return sampleName; }

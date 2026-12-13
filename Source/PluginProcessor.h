@@ -79,6 +79,10 @@ public:
     juce::String getCurrentPresetName() const;
     /** Points the "loaded preset" at another file without reloading (after a rename or move). */
     void setCurrentPreset (const juce::String& path);
+    /** Sample files the current rack uses. */
+    juce::StringArray getSamplesInUse() const;
+    /** Copies the rack's samples into the preset library and points the samplers at the copies. */
+    void bringSamplesIntoLibrary();
     /** Tells listeners the library changed (renames, tags, folders...). */
     void notifyPresetsChanged();
 

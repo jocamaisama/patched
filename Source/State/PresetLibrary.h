@@ -67,6 +67,19 @@ public:
     /** Copies an outside .patched file into a folder of the library; returns its new path. */
     juce::String importFile (const juce::File&, const juce::String& folder);
 
+    //==============================================================================
+    // Samples used by sampler racks are copied into <root>/Samples so presets don't
+    // depend on files elsewhere. Identical files share one copy.
+
+    juce::File getSamplesFolder() const                       { return root.getChildFile ("Samples"); }
+    /** Returns the library copy of `source` (copying it if needed), or `source` if it can't. */
+    juce::File importSample (const juce::File& source) const;
+    bool isLibrarySample (const juce::File&) const;
+    /** Every sample file a preset's XML refers to (via its sampler racks). */
+    static juce::StringArray samplesUsedBy (const juce::XmlElement& presetXml);
+    /** Deletes library sample copies that no preset uses any more (and that aren't in `keep`). */
+    int removeUnusedSamples (const juce::StringArray& keep = {}) const;
+
     static juce::String sanitiseName (const juce::String&);
     static juce::StringArray parseTags (const juce::String& commaSeparated);
 

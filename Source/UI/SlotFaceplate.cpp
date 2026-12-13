@@ -207,7 +207,7 @@ void SlotFaceplate::showLoadMenu()
     std::map<juce::String, juce::PopupMenu> byVendor;
     for (int i = 0; i < instruments.size(); ++i)
         byVendor[instruments[i].manufacturerName.isEmpty() ? juce::String ("Unknown") : instruments[i].manufacturerName]
-            .addItem (i + 1, instruments[i].name);
+            .addItem (i + 1, PluginHost::menuName (instruments[i]));
 
     for (auto& [vendor, sub] : byVendor)
         menu.addSubMenu (vendor, sub);

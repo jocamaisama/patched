@@ -27,6 +27,12 @@ public:
     juce::Array<juce::PluginDescription> getInstruments() const;
     juce::Array<juce::PluginDescription> getEffects() const;
 
+    /** Name for menus: adds "(AU)" to Audio Units so they can be told apart from the VST3 of the same plugin. */
+    static juce::String menuName (const juce::PluginDescription& d)
+    {
+        return d.pluginFormatName == "AudioUnit" ? d.name + " (AU)" : d.name;
+    }
+
     std::optional<juce::PluginDescription> findByIdentifier (const juce::String& identifierString) const;
 
     //==============================================================================

@@ -873,9 +873,31 @@ juce::String PatchedProcessor::getCurrentPresetName() const
                                                           .upToLastOccurrenceOf (".", false, false);
 }
 
+juce::StringArray PatchedProcessor::getSamplesInUse() const
+{
+    juce::StringArray files;
+    for (int i = 0; i < RackEngine::numSlots; ++i)
+        if (auto* s = getSampler (i); s != nullptr && s->getSampleFile() != juce::File())
+            files.add (s->getSampleFile().getFullPathName());
+    return files;
+}
+
+void PatchedProcessor::bringSamplesIntoLibrary()
+{
+    auto& lib = getPresetLibrary();
+    for (int i = 0; i < RackEngine::numSlots; ++i)
+        if (auto* s = getSampler (i); s != nullptr && s->getSampleFile().existsAsFile())
+        {
+            const auto copy = lib.importSample (s->getSampleFile());
+            const juce::ScopedLock sl (slotStructureLock);
+            s->relinkSampleFile (copy);
+        }
+}
+
 juce::String PatchedProcessor::savePresetAs (const juce::String& name, const juce::String& folder,
                                              const juce::StringArray& tags)
 {
+    bringSamplesIntoLibrary();
     auto xml = createRackXml();
     if (xml == nullptr)
         return {};
@@ -890,9 +912,11 @@ juce::String PatchedProcessor::savePresetAs (const juce::String& name, const juc
 
 bool PatchedProcessor::overwritePreset (const juce::String& path)
 {
+    bringSamplesIntoLibrary();
     auto xml = createRackXml();
     if (xml == nullptr || ! getPresetLibrary().overwrite (path, *xml))
         return false;
+    getPresetLibrary().removeUnusedSamples (getSamplesInUse());
     setCurrentPreset (path);
     return true;
 }

@@ -830,7 +830,7 @@ void EffectsView::showInsertMenu (int chainId, int position, juce::Component& ta
     std::map<juce::String, juce::PopupMenu> byVendor;
     for (int i = 0; i < effects.size(); ++i)
         byVendor[effects[i].manufacturerName.isEmpty() ? juce::String ("Unknown") : effects[i].manufacturerName]
-            .addItem (1000 + i, effects[i].name);
+            .addItem (1000 + i, PluginHost::menuName (effects[i]));
 
     juce::PopupMenu load;
     for (auto& [vendor, sub] : byVendor)

@@ -106,7 +106,7 @@ void BrowserView::paintListBoxItem (int row, juce::Graphics& g, int width, int h
 
     g.setFont (RackLookAndFeel::lcdFont (14.0f));
     g.setColour (RackLookAndFeel::lcdText);
-    g.drawText ((d.isInstrument ? "INST  " : "FX    ") + d.name, 8, 0, width / 2, height, juce::Justification::centredLeft);
+    g.drawText ((d.isInstrument ? "INST  " : "FX    ") + PluginHost::menuName (d), 8, 0, width / 2, height, juce::Justification::centredLeft);
     g.setColour (RackLookAndFeel::lcdText.withAlpha (0.6f));
     g.drawText (d.manufacturerName + "  " + d.pluginFormatName + " " + d.version,
                 width / 2, 0, width / 2 - 8, height, juce::Justification::centredRight);

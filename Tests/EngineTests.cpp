@@ -606,6 +606,72 @@ public:
     }
 };
 
+//==============================================================================
+class PresetSampleTests : public juce::UnitTest
+{
+public:
+    PresetSampleTests() : juce::UnitTest ("Preset samples", "PATCHED") {}
+
+    static juce::XmlElement presetUsing (const juce::File& sample)
+    {
+        juce::XmlElement samplerState ("PATCHED_SAMPLER");
+        samplerState.setAttribute ("sampleFile", sample.getFullPathName());
+        juce::MemoryBlock block;
+        juce::AudioProcessor::copyXmlToBinary (samplerState, block);
+
+        juce::XmlElement preset ("PATCHED");
+        auto* slot = preset.createNewChildElement ("SLOTS")->createNewChildElement ("SLOT");
+        slot->createNewChildElement ("STATE")->addTextElement (block.toBase64Encoding());
+        return preset;
+    }
+
+    void runTest() override
+    {
+        const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("patched-lib", "");
+        const auto outside = dir.getSiblingFile (dir.getFileName() + "-outside");
+        outside.createDirectory();
+        const auto a = outside.getChildFile ("Kick.wav"), b = outside.getChildFile ("Snare.wav");
+        a.replaceWithText ("kick audio");
+        b.replaceWithText ("snare audio");
+
+        patched::PresetLibrary lib (dir);
+
+        beginTest ("Samples are copied once and shared");
+        const auto copyA = lib.importSample (a);
+        expect (lib.isLibrarySample (copyA));
+        expect (copyA.loadFileAsString() == "kick audio");
+        expect (lib.importSample (a) == copyA, "same audio, same copy");
+        expect (lib.importSample (copyA) == copyA, "already in the library");
+        const auto copyB = lib.importSample (b);
+
+        beginTest ("Samples a preset uses are found in its state");
+        auto p1 = presetUsing (copyA);
+        expect (patched::PresetLibrary::samplesUsedBy (p1).contains (copyA.getFullPathName()));
+
+        beginTest ("Deleting a preset keeps samples other presets still use");
+        lib.save ("One", "", {}, presetUsing (copyA));
+        lib.save ("Two", "", {}, presetUsing (copyA));
+        lib.save ("Three", "", {}, presetUsing (copyB));
+        expect (lib.remove ("One.patched"));
+        lib.removeUnusedSamples();
+        expect (copyA.existsAsFile(), "still used by Two");
+        expect (lib.remove ("Two.patched"));
+        lib.removeUnusedSamples ({ copyB.getFullPathName() });
+        expect (! copyA.existsAsFile(), "nobody uses it now");
+        expect (copyB.existsAsFile());
+
+        beginTest ("A sample the loaded rack uses is kept");
+        expect (lib.remove ("Three.patched"));
+        lib.removeUnusedSamples ({ copyB.getFullPathName() });
+        expect (copyB.existsAsFile());
+        lib.removeUnusedSamples();
+        expect (! copyB.existsAsFile());
+
+        dir.deleteRecursively();
+        outside.deleteRecursively();
+    }
+};
+
 static AhdsrTests ahdsrTests;
 static EffectChainTests effectChainTests;
 static GainLawTests gainLawTests;
@@ -613,5 +679,6 @@ static LayerRouterTests layerRouterTests;
 static ModulationTests modulationTests;
 static PresetLibraryTests presetLibraryTests;
 static SamplerTests samplerTests;
+static PresetSampleTests presetSampleTests;
 static RackRoutingTests rackRoutingTests;
 static RackStateTests rackStateTests;

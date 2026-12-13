@@ -503,6 +503,8 @@ void PresetsView::deleteSelected()
                           ? processor.getPresetLibrary().find (selectedPath)->name : juce::String();
     if (processor.getPresetLibrary().remove (selectedPath))
     {
+        // Sample copies only this preset used go too; shared ones stay.
+        processor.getPresetLibrary().removeUnusedSamples (processor.getSamplesInUse());
         selectedPath = {};
         nameBox.clear();
         tagsBox.clear();

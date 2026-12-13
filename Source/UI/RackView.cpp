@@ -123,7 +123,7 @@ void RackView::rebuild()
 void RackView::showAddMenu()
 {
     juce::PopupMenu menu;
-    menu.addItem (1, "Plugin rack (VST3 instrument)");
+    menu.addItem (1, "Plugin rack (VST3 or AU instrument)");
     menu.addItem (2, "Sampler rack (load a sample: one-shots or Smart Loop)");
 
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (addPlate),

@@ -1,4 +1,5 @@
 #include "PluginHost.h"
+#include "Sampler/SamplerInstrument.h"
 
 namespace patched
 {
@@ -145,6 +146,15 @@ void PluginHost::cancelScan()
 
 void PluginHost::createInstance (const juce::PluginDescription& desc, double sampleRate, int blockSize, CreateCallback callback)
 {
+    // PATCHED's own sampler isn't a plugin on disk: build it here.
+    if (SamplerInstrument::isSamplerDescription (desc))
+    {
+        auto sampler = std::make_unique<SamplerInstrument>();
+        sampler->setRateAndBufferSizeDetails (sampleRate, blockSize);
+        callback (std::move (sampler), {});
+        return;
+    }
+
     formatManager.createPluginInstanceAsync (desc, sampleRate, blockSize,
         [cb = std::move (callback)] (std::unique_ptr<juce::AudioPluginInstance> instance, const juce::String& error)
         {

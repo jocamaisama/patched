@@ -30,6 +30,7 @@ public:
 /** One rack unit: the faceplate for a single slot. */
 class SlotFaceplate : public juce::Component,
                       public juce::SettableTooltipClient,
+                      public juce::FileDragAndDropTarget,
                       private juce::Timer
 {
 public:
@@ -38,6 +39,9 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+
+    /** Opens a file chooser and loads the chosen audio file as a sampler rack. */
+    void chooseSample();
 
     int getSlotIndex() const noexcept   { return index; }
 
@@ -59,6 +63,12 @@ private:
     void togglePluginWindow();
     void updateEnvelopeControls();
 
+    bool isInterestedInFileDrag (const juce::StringArray&) override;
+    void filesDropped (const juce::StringArray&, int, int) override;
+    void fileDragEnter (const juce::StringArray&, int, int) override   { dropHover = true; repaint(); }
+    void fileDragExit (const juce::StringArray&) override               { dropHover = false; repaint(); }
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+
     struct Knob
     {
         RackKnob slider;
@@ -79,6 +89,10 @@ private:
 
     juce::Rectangle<float> lcdArea, ledArea, cpuArea, envPanel;
     juce::String statusText;
+    std::unique_ptr<juce::FileChooser> sampleChooser;
+    bool dropHover = false, showingSampler = false;
+    int samplerChange = -1;
+    void loadSample (const juce::File&);
     float ledLevel = 0.0f, cpuShown = 0.0f;
     juce::Colour plateColour;
 

@@ -35,7 +35,9 @@ set(PATCHED_ENGINE_SOURCES
     Source/Engine/RackEngine.cpp
     Source/Hosting/PluginHost.cpp
     Source/State/RackState.cpp
-    Source/State/PresetLibrary.cpp)
+    Source/State/PresetLibrary.cpp
+    Source/Sampler/SampleAnalysis.cpp
+    Source/Sampler/SamplerInstrument.cpp)
 
 # ------------------------------------------------------------------------------
 # The plugin: VST3 instrument + standalone app for quick testing.
@@ -63,6 +65,7 @@ target_sources(Patched PRIVATE
     Source/UI/SlotFaceplate.cpp
     Source/UI/ModulationView.cpp
     Source/UI/PresetsView.cpp
+    Source/UI/SamplerEditor.cpp
     Source/UI/RackView.cpp
     Source/UI/EffectsView.cpp
     Source/UI/BrowserView.cpp

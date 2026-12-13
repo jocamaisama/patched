@@ -5,6 +5,7 @@
 #include "Engine/RackEngine.h"
 #include "State/RackState.h"
 #include "State/PresetLibrary.h"
+#include "Sampler/SamplerInstrument.h"
 #include "Parameters.h"
 
 using namespace patched;
@@ -415,11 +416,170 @@ public:
     }
 };
 
+//==============================================================================
+class SamplerTests : public juce::UnitTest
+{
+public:
+    SamplerTests() : juce::UnitTest ("Sampler", "PATCHED") {}
+
+    static juce::AudioBuffer<float> tone (double freq, double sr, double seconds, bool decayingAttack)
+    {
+        juce::AudioBuffer<float> b (1, (int) (sr * seconds));
+        for (int i = 0; i < b.getNumSamples(); ++i)
+        {
+            const double t = i / sr;
+            const double env = decayingAttack ? 0.5 + 0.5 * std::exp (-t * 20.0) : 1.0;
+            b.setSample (0, i, (float) (0.5 * env * (std::sin (2.0 * juce::MathConstants<double>::pi * freq * t)
+                                                     + 0.3 * std::sin (4.0 * juce::MathConstants<double>::pi * freq * t))));
+        }
+        return b;
+    }
+
+    static int countRisingCrossings (const juce::AudioBuffer<float>& b, int from, int to)
+    {
+        int n = 0;
+        for (int i = from + 1; i < to; ++i)
+            if (b.getSample (0, i - 1) < 0.0f && b.getSample (0, i) >= 0.0f)
+                ++n;
+        return n;
+    }
+
+    void runTest() override
+    {
+        using namespace patched;
+
+        beginTest ("Root note from file names");
+        expectEquals (analysis::rootFromName ("Piano_C4_soft"), 60);
+        expectEquals (analysis::rootFromName ("Strings Legato A#3"), 58);
+        expectEquals (analysis::rootFromName ("Bass-Eb2"), 39);
+        expectEquals (analysis::rootFromName ("Kick 36"), 36);
+        expectEquals (analysis::rootFromName ("Snare Tight"), -1);
+        expectEquals (analysis::noteName (60), juce::String ("C4"));
+
+        beginTest ("Pitch detection");
+        {
+            auto a3 = tone (220.0, 44100.0, 1.0, true);
+            auto p = analysis::detectPitch (a3, 44100.0);
+            expect (p.found);
+            expectEquals (p.midiNote, 57);
+            expectWithinAbsoluteError (p.cents, 0.0, 5.0);
+
+            auto sharp = tone (440.0 * std::pow (2.0, 30.0 / 1200.0), 48000.0, 1.0, false);
+            auto q = analysis::detectPitch (sharp, 48000.0);
+            expectEquals (q.midiNote, 69);
+            expectWithinAbsoluteError (q.cents, 30.0, 5.0);
+
+            juce::AudioBuffer<float> noise (1, 44100);
+            juce::Random r (1);
+            for (int i = 0; i < noise.getNumSamples(); ++i)
+                noise.setSample (0, i, r.nextFloat() * 2.0f - 1.0f);
+            expect (! analysis::detectPitch (noise, 44100.0).found, "noise has no pitch");
+        }
+
+        beginTest ("Smart Loop finds a seamless loop of whole periods");
+        {
+            auto b = tone (220.0, 44100.0, 2.0, true);
+            const double period = 44100.0 / 220.0;
+            auto loop = analysis::findLoop (b, 44100.0, period);
+            expect (loop.found);
+            expect (loop.end - loop.start >= (int) (44100 * 0.08));
+            const double cycles = (loop.end - loop.start) / period;
+            expectWithinAbsoluteError (cycles, std::round (cycles), 0.05);
+            expectWithinAbsoluteError (b.getSample (0, loop.start), b.getSample (0, loop.end), 0.05f);
+        }
+
+        const double sr = 48000.0;
+        const int block = 480;
+
+        auto renderNotes = [&] (SamplerInstrument& s, int note, int seconds10ths, int noteOffAt10ths)
+        {
+            juce::AudioBuffer<float> out (2, (int) (sr * seconds10ths / 10));
+            out.clear();
+            for (int pos = 0; pos < out.getNumSamples(); pos += block)
+            {
+                juce::MidiBuffer midi;
+                if (pos == 0) midi.addEvent (juce::MidiMessage::noteOn (1, note, 1.0f), 0);
+                if (pos == (int) (sr * noteOffAt10ths / 10)) midi.addEvent (juce::MidiMessage::noteOff (1, note), 0);
+                juce::AudioBuffer<float> chunk (2, juce::jmin (block, out.getNumSamples() - pos));
+                s.processBlock (chunk, midi);
+                for (int c = 0; c < 2; ++c)
+                    out.copyFrom (c, pos, chunk, c, 0, chunk.getNumSamples());
+            }
+            return out;
+        };
+
+        beginTest ("Plays at the root pitch and an octave up");
+        {
+            SamplerInstrument s;
+            s.prepareToPlay (sr, block);
+            s.setSample (tone (220.0, sr, 1.0, false), sr, "Test A3");
+            expectEquals (s.rootNote->get(), 57);
+            *s.mode = (int) SamplerInstrument::Mode::gate;
+            *s.attack = 0.0f;
+
+            auto atRoot = renderNotes (s, 57, 5, 5);
+            expectWithinAbsoluteError (countRisingCrossings (atRoot, 2400, 2400 + 4800), 22, 1);   // 220 Hz over 0.1 s
+            auto octave = renderNotes (s, 69, 5, 5);
+            expectWithinAbsoluteError (countRisingCrossings (octave, 2400, 2400 + 4800), 44, 1);
+        }
+
+        beginTest ("Loop mode sustains past the end of the sample; one-shot ignores key up");
+        {
+            SamplerInstrument s;
+            s.prepareToPlay (sr, block);
+            s.setSample (tone (220.0, sr, 0.5, true), sr, "Pad");
+            expect (s.smartLoop());
+            *s.mode = (int) SamplerInstrument::Mode::loop;
+            *s.attack = 0.0f;
+            *s.sustain = 1.0f;
+
+            auto held = renderNotes (s, 57, 20, 20);   // hold 2 s on a 0.5 s sample
+            expect (held.getRMSLevel (0, (int) (sr * 1.5), (int) (sr * 0.4)) > 0.1f, "still sounding after 1.5 s");
+
+            *s.mode = (int) SamplerInstrument::Mode::oneShot;
+            auto shot = renderNotes (s, 57, 6, 1);     // key up after 0.1 s
+            expect (shot.getRMSLevel (0, (int) (sr * 0.3), (int) (sr * 0.1)) > 0.1f, "one-shot keeps playing");
+            expect (shot.getRMSLevel (0, (int) (sr * 0.52), (int) (sr * 0.05)) < 1.0e-4f, "and stops at the end");
+        }
+
+        beginTest ("State round trip keeps settings and loop");
+        {
+            const auto file = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("patched-sample", ".wav");
+            {
+                juce::WavAudioFormat wav;
+                auto audio = tone (220.0, sr, 0.5, true);
+                std::unique_ptr<juce::OutputStream> stream = file.createOutputStream();
+                if (auto out = wav.createWriterFor (stream, juce::AudioFormatWriterOptions().withSampleRate (sr)
+                                                                .withNumChannels (1).withBitsPerSample (24)))
+                    out->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples());
+            }
+
+            SamplerInstrument a;
+            juce::String error;
+            expect (a.loadSample (file, error), error);
+            *a.attack = 0.5f;
+            a.setLoop (1000, 20000);
+            juce::MemoryBlock state;
+            a.getStateInformation (state);
+
+            SamplerInstrument b;
+            b.setStateInformation (state.getData(), (int) state.getSize());
+            expect (b.hasSample());
+            expectWithinAbsoluteError (b.attack->get(), 0.5f, 0.001f);
+            expectEquals (b.getLoopStart(), 1000);
+            expectEquals (b.getLoopEnd(), 20000);
+            expect (SamplerInstrument::isSamplerDescription (b.getPluginDescription()));
+            file.deleteFile();
+        }
+    }
+};
+
 static AhdsrTests ahdsrTests;
 static EffectChainTests effectChainTests;
 static GainLawTests gainLawTests;
 static LayerRouterTests layerRouterTests;
 static ModulationTests modulationTests;
 static PresetLibraryTests presetLibraryTests;
+static SamplerTests samplerTests;
 static RackRoutingTests rackRoutingTests;
 static RackStateTests rackStateTests;

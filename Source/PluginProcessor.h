@@ -50,6 +50,11 @@ public:
     void loadPluginIntoSlot (int slot, const juce::PluginDescription&, LoadCallback onDone = {});
     void clearSlot (int slot);
 
+    /** Turns the slot into a sampler rack (if it isn't one) and loads the file into it.
+        An empty file just makes an empty sampler rack. */
+    void loadSampleIntoSlot (int slot, const juce::File&, LoadCallback onDone = {});
+    class SamplerInstrument* getSampler (int slot) const;
+
     std::unique_ptr<juce::XmlElement> createRackXml();
     void restoreRackXml (const juce::XmlElement&);
 

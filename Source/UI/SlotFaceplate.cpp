@@ -1,4 +1,5 @@
 #include "SlotFaceplate.h"
+#include "SamplerEditor.h"
 #include "Parameters.h"
 #include "RackLookAndFeel.h"
 
@@ -122,7 +123,63 @@ void SlotFaceplate::refresh()
     keyRange.setAccentColour (plateColour.withSaturation (0.75f).withBrightness (0.85f));
     editButton.setEnabled (slot.hasPlugin());
     clearButton.setEnabled (slot.hasPlugin() || slot.missingPluginXml != nullptr);
+
+    // A sampler rack has its own full AHDSR, so the rack envelope gives way to a waveform.
+    showingSampler = processor.getSampler (index) != nullptr;
+    for (juce::Component* c : { (juce::Component*) &envButton, (juce::Component*) &attack.slider, (juce::Component*) &release.slider })
+        c->setVisible (! showingSampler);
+    if (auto* envOn = processor.getParameters().getParameter (params::slotId (index, "envOn"));
+        showingSampler && envOn->getValue() > 0.5f)
+        envOn->setValueNotifyingHost (0.0f);
     repaint();
+}
+
+void SlotFaceplate::chooseSample()
+{
+    juce::File startDir;
+    if (auto* s = processor.getSampler (index))
+        startDir = s->getSampleFile().getParentDirectory();
+    sampleChooser = std::make_unique<juce::FileChooser> ("Load a sample", startDir, "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
+    sampleChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe = juce::Component::SafePointer<SlotFaceplate> (this)] (const juce::FileChooser& fc)
+        {
+            if (safe != nullptr && fc.getResult().existsAsFile())
+                safe->loadSample (fc.getResult());
+        });
+}
+
+void SlotFaceplate::loadSample (const juce::File& f)
+{
+    statusText = "LOADING...";
+    repaint();
+    processor.loadSampleIntoSlot (index, f, [safe = juce::Component::SafePointer<SlotFaceplate> (this)] (const juce::String& error)
+    {
+        if (safe != nullptr)
+        {
+            safe->statusText = error.isEmpty() ? juce::String() : "ERROR: " + error;
+            if (safe->pluginWindow != nullptr)   // retitle an open editor
+                safe->pluginWindow->setName (safe->processor.getEngine().getSlot (safe->index).getDisplayName());
+            safe->refresh();
+        }
+    });
+}
+
+bool SlotFaceplate::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    return files.size() > 0 && SamplerEditor::isAudioFile (files[0]);
+}
+
+void SlotFaceplate::filesDropped (const juce::StringArray& files, int, int)
+{
+    dropHover = false;
+    if (files.size() > 0)
+        loadSample (juce::File (files[0]));
+}
+
+void SlotFaceplate::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (showingSampler && envPanel.contains (e.position))
+        togglePluginWindow();
 }
 
 void SlotFaceplate::timerCallback()
@@ -137,6 +194,13 @@ void SlotFaceplate::timerCallback()
         repaint (ledArea.toNearestInt().expanded (8));
     }
 
+    if (showingSampler)
+        if (auto* sampler = processor.getSampler (index); sampler != nullptr && sampler->getChangeCount() != samplerChange)
+        {
+            samplerChange = sampler->getChangeCount();
+            refresh();
+        }
+
     const float cpu = slot.getCpuLoad();
     if (std::abs (cpu - cpuShown) > 0.002f)
     {
@@ -149,6 +213,10 @@ void SlotFaceplate::showLoadMenu()
 {
     juce::PopupMenu menu;
     const auto instruments = processor.getHost().getInstruments();
+
+    constexpr int sampleItem = 100000;
+    menu.addItem (sampleItem, processor.getSampler (index) != nullptr ? "Load sample..." : "Sampler: load a sample...");
+    menu.addSeparator();
 
     if (instruments.isEmpty())
         menu.addItem (-1, "No instruments found: scan in the Plugin Scanner tab", false);
@@ -166,6 +234,12 @@ void SlotFaceplate::showLoadMenu()
         {
             if (safe == nullptr || result <= 0)
                 return;
+
+            if (result == sampleItem)
+            {
+                safe->chooseSample();
+                return;
+            }
 
             safe->statusText = "LOADING...";
             safe->repaint();
@@ -205,7 +279,10 @@ void SlotFaceplate::paint (juce::Graphics& g)
 
     juce::StringArray lines;
     lines.add (slot.getDisplayName().toUpperCase());
-    lines.add (statusText.isNotEmpty() ? statusText : juce::String (slot.hasPlugin() ? "READY" : "PRESS LOAD"));
+    const auto* sampler = showingSampler ? processor.getSampler (index) : nullptr;
+    lines.add (statusText.isNotEmpty() ? statusText
+               : sampler != nullptr ? juce::String (sampler->hasSample() ? "SAMPLER READY" : "LOAD OR DROP A SAMPLE")
+               : juce::String (slot.hasPlugin() ? "READY" : "PRESS LOAD OR DROP A SAMPLE"));
     RackLookAndFeel::drawLcd (g, lcdArea, lines);
 
     // Grip lines on the left ear, a hint that the faceplate can be dragged.
@@ -232,14 +309,45 @@ void SlotFaceplate::paint (juce::Graphics& g)
         g.drawText ("CPU " + juce::String (pct, pct < 10 ? 1 : 0) + "%", inner, juce::Justification::centred, false);
     }
 
-    // Envelope panel outline, dimmed when the envelope is off.
-    g.setColour (juce::Colours::black.withAlpha (envButton.getToggleState() ? 0.35f : 0.15f));
-    g.drawRoundedRectangle (envPanel, 4.0f, 1.0f);
+    if (auto* sampler = showingSampler ? processor.getSampler (index) : nullptr)
+    {
+        // Sampler racks: a little waveform window; double-click or Edit for AHDSR and loop.
+        g.setColour (juce::Colour (0xff0d1412));
+        g.fillRoundedRectangle (envPanel, 4.0f);
+        g.setColour (juce::Colours::black);
+        g.drawRoundedRectangle (envPanel, 4.0f, 1.0f);
+        auto inner = envPanel.reduced (6.0f, 4.0f);
+        auto caption = inner.removeFromBottom (13.0f);
+        const bool looping = sampler->mode->getIndex() == (int) SamplerInstrument::Mode::loop;
+        if (sampler->hasSample())
+            SampleWaveform::drawOverview (g, inner, sampler->getOverview(), juce::Colour (0xff6fe0c8),
+                                          sampler->getLoopStart(), sampler->getLoopEnd(), sampler->getSampleLength(), looping);
+        else
+        {
+            g.setColour (juce::Colour (0xff6fe0c8).withAlpha (0.6f));
+            g.setFont (juce::FontOptions (12.0f));
+            g.drawText ("Drop an audio file here", inner, juce::Justification::centred);
+        }
+        g.setColour (RackLookAndFeel::panelText.withAlpha (0.7f));
+        g.setFont (juce::FontOptions (9.5f, juce::Font::bold));
+        juce::String info = "ROOT " + analysis::noteName (sampler->rootNote->get()) + "  |  "
+                            + sampler->mode->getCurrentChoiceName().toUpperCase();
+        g.drawText (info, caption, juce::Justification::centredLeft);
+        g.drawText ("DOUBLE-CLICK TO EDIT", caption, juce::Justification::centredRight);
+    }
+    else
+    {
+        // Envelope panel outline, dimmed when the envelope is off.
+        g.setColour (juce::Colours::black.withAlpha (envButton.getToggleState() ? 0.35f : 0.15f));
+        g.drawRoundedRectangle (envPanel, 4.0f, 1.0f);
+    }
 
     // Knob captions, engraved look.
     g.setFont (juce::FontOptions (10.5f, juce::Font::bold));
     for (auto* k : { &gain, &pan, &attack, &release })
     {
+        if (! k->slider.isVisible())
+            continue;
         auto cap = k->slider.getBounds().toFloat().withY ((float) k->slider.getBottom() - 1.0f).withHeight (13.0f);
         const float alpha = k->slider.isEnabled() ? 1.0f : 0.4f;
         g.setColour (juce::Colours::black.withAlpha (0.5f * alpha));
@@ -250,6 +358,15 @@ void SlotFaceplate::paint (juce::Graphics& g)
 
     g.setColour (RackLookAndFeel::panelText.withAlpha (0.8f));
     g.drawText ("KEY RANGE", learnButton.getBounds().toFloat().translated (0, -14.0f).withHeight (12.0f), juce::Justification::centred);
+
+    if (dropHover)
+    {
+        g.setColour (juce::Colour (0xff6fe0c8).withAlpha (0.25f));
+        g.fillRoundedRectangle (r, 3.0f);
+        g.setColour (juce::Colours::white);
+        g.setFont (juce::FontOptions (18.0f, juce::Font::bold));
+        g.drawText ("Drop to load as a sampler rack", r, juce::Justification::centred);
+    }
 }
 
 void SlotFaceplate::resized()

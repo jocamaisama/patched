@@ -124,18 +124,27 @@ void RackView::showAddMenu()
 {
     juce::PopupMenu menu;
     menu.addItem (1, "Plugin rack (VST3 instrument)");
-    menu.addItem (2, "Sampler rack (one-shots) - coming in a later build", false);
+    menu.addItem (2, "Sampler rack (load a sample: one-shots or Smart Loop)");
 
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (addPlate),
         [safe = juce::Component::SafePointer<RackView> (this)] (int result)
         {
-            if (safe == nullptr || result != 1)
+            if (safe == nullptr || result <= 0)
                 return;
 
             const int slot = safe->processor.addRack();
-            if (slot >= 0)
+            if (slot < 0)
+                return;
+
+            if (auto* f = safe->findFaceplate (slot))
+                safe->viewport.setViewPosition (0, juce::jmax (0, f->getBottom() - safe->viewport.getHeight() + 70));
+
+            if (result == 2)
+            {
+                safe->processor.loadSampleIntoSlot (slot, {});
                 if (auto* f = safe->findFaceplate (slot))
-                    safe->viewport.setViewPosition (0, juce::jmax (0, f->getBottom() - safe->viewport.getHeight() + 70));
+                    f->chooseSample();
+            }
         });
 }
 

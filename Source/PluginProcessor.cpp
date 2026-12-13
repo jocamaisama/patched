@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "Sampler/SamplerInstrument.h"
 #include "Parameters.h"
 #include "State/RackState.h"
 #include "UI/PluginEditor.h"
@@ -220,6 +221,39 @@ void PatchedProcessor::loadPluginIntoSlot (int slot, const juce::PluginDescripti
             installPlugin (slot, std::move (instance));
             if (onDone) onDone ({});
         });
+}
+
+SamplerInstrument* PatchedProcessor::getSampler (int slot) const
+{
+    return dynamic_cast<SamplerInstrument*> (engine.getSlot (slot).getPlugin());
+}
+
+void PatchedProcessor::loadSampleIntoSlot (int slot, const juce::File& file, LoadCallback onDone)
+{
+    JUCE_ASSERT_MESSAGE_THREAD
+
+    auto loadFile = [this, alive = std::weak_ptr<int> (lifetimeToken), slot, file, onDone] (const juce::String& err)
+    {
+        if (alive.expired())
+            return;
+        auto* sampler = getSampler (slot);
+        juce::String error = err;
+        if (error.isEmpty() && sampler == nullptr)
+            error = "Could not create the sampler";
+
+        if (error.isEmpty() && file != juce::File())
+        {
+            const juce::ScopedLock sl (slotStructureLock);   // state saving reads the sampler too
+            sampler->loadSample (file, error);
+        }
+        listeners.call ([slot] (Listener& l) { l.slotChanged (slot); });
+        if (onDone) onDone (error);
+    };
+
+    if (getSampler (slot) != nullptr)
+        loadFile ({});
+    else
+        loadPluginIntoSlot (slot, SamplerInstrument::makeDescription(), std::move (loadFile));
 }
 
 void PatchedProcessor::clearSlot (int slot)

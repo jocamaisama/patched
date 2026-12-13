@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "Engine/RackEngine.h"
+#include "Engine/Modulation.h"
 
 namespace patched::params
 {
@@ -14,6 +15,8 @@ inline juce::String slotId (int slotIndex, const char* name)
 
 inline constexpr const char* layerMode  = "layerMode";
 inline constexpr const char* masterGain = "masterGain";
+
+inline juce::String lfoId (int lfo, const char* name)   { return "lfo" + juce::String (lfo + 1) + "_" + name; }
 
 inline juce::String busName (int bus)          { return juce::String::charToString ((juce::juce_wchar) ('A' + bus)); }
 inline juce::String busReturnId (int bus)      { return "bus" + busName (bus) + "_return"; }
@@ -119,6 +122,27 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
         layout.add (std::make_unique<AudioParameterFloat> (ParameterID { busReturnId (b), 2 }, "Bus " + busName (b) + " Return",
                                                            gainRange(), 0.0f,
                                                            AudioParameterFloatAttributes().withStringFromValueFunction (gainToText)));
+
+    for (int l = 0; l < ModulationEngine::numLfos; ++l)
+    {
+        auto group = std::make_unique<AudioProcessorParameterGroup> ("lfo" + String (l + 1), "LFO " + String (l + 1), " | ");
+        const auto name = [l] (const char* n) { return "LFO " + String (l + 1) + " " + n; };
+        const auto id   = [l] (const char* n) { return ParameterID { lfoId (l, n), 2 }; };
+
+        NormalisableRange<float> rate (0.01f, 50.0f);
+        rate.setSkewForCentre (2.0f);
+        group->addChild (std::make_unique<AudioParameterFloat> (id ("rate"), name ("Rate"), rate, 1.0f,
+                                                                AudioParameterFloatAttributes().withStringFromValueFunction (
+                                                                    [] (float hz, int) { return hz < 1.0f ? String (hz, 2) + " Hz" : String (hz, 1) + " Hz"; })));
+        group->addChild (std::make_unique<AudioParameterBool>   (id ("sync"), name ("Sync"), false));
+        group->addChild (std::make_unique<AudioParameterChoice> (id ("division"), name ("Division"), ModulationEngine::divisionNames(), 8));
+        group->addChild (std::make_unique<AudioParameterChoice> (id ("shape"), name ("Shape"), ModulationEngine::shapeNames(), 0));
+        group->addChild (std::make_unique<AudioParameterFloat>  (id ("phase"), name ("Phase"), NormalisableRange<float> (0.0f, 1.0f), 0.0f,
+                                                                AudioParameterFloatAttributes().withStringFromValueFunction (
+                                                                    [] (float v, int) { return String (roundToInt (v * 360.0f)) + juce::String::fromUTF8 ("\xc2\xb0"); })));
+        group->addChild (std::make_unique<AudioParameterBool>   (id ("retrig"), name ("Retrigger"), false));
+        layout.add (std::move (group));
+    }
 
     return layout;
 }

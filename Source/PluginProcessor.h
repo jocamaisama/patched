@@ -5,6 +5,7 @@
 #include <map>
 #include "State/RackState.h"
 #include "Engine/RackEngine.h"
+#include "Engine/Modulation.h"
 #include "Hosting/PluginHost.h"
 
 namespace patched
@@ -102,6 +103,7 @@ public:
         /** Close the editor window of this insert before its plugin is replaced. */
         virtual void insertAboutToChange (InsertSlot*) {}
         virtual void effectsChanged (int /*chainId*/) {}
+        virtual void modulationChanged() {}
     };
 
     void addRackListener (Listener* l)  { listeners.add (l); }
@@ -110,6 +112,12 @@ public:
     //==============================================================================
     juce::AudioProcessorValueTreeState& getParameters() noexcept   { return parameters; }
     RackEngine& getEngine() noexcept                               { return engine; }
+    ModulationEngine& getModulation() noexcept                     { return modulation; }
+
+    /** Assign an LFO to a parameter (from a drag onto a knob). */
+    void assignLfo (int lfo, const juce::String& parameterId);
+    void removeModulation (int assignmentIndex);
+    void setModulationDepth (int assignmentIndex, float depth);
     PluginHost& getHost() noexcept                                 { return host; }
     juce::MidiKeyboardState& getKeyboardState() noexcept           { return keyboardState; }
 
@@ -123,6 +131,7 @@ private:
 
     juce::AudioProcessorValueTreeState parameters;
     RackEngine engine;
+    ModulationEngine modulation;
     PluginHost host;
 
     juce::MidiKeyboardState keyboardState;
@@ -143,7 +152,8 @@ private:
                              std::unique_ptr<juce::XmlElement> fallbackXml, LoadCallback onDone);
     void restoreChain (int targetChainId, const juce::XmlElement& chainXml);
     std::map<InsertSlot*, int> insertGeneration;
-    void scanIncomingMidi (const juce::MidiBuffer&) noexcept;
+    /** Returns true if the block holds a note-on. */
+    bool scanIncomingMidi (const juce::MidiBuffer&) noexcept;
 
     struct RemovedRack
     {
@@ -152,6 +162,7 @@ private:
         std::unique_ptr<juce::XmlElement> slotXml;
         juce::NamedValueSet parameterValues;
         std::unique_ptr<juce::XmlElement> chainXml;
+        std::vector<ModulationEngine::AssignmentInfo> modulations;
     };
     std::unique_ptr<RemovedRack> lastRemoved;
     int removalCount = 0;

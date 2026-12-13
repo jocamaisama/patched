@@ -10,13 +10,41 @@ PatchedProcessor::PatchedProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       parameters (*this, nullptr, "PARAMS", params::createLayout())
 {
-    for (int i = 0; i < RackEngine::numSlots; ++i)
-        engine.setParams (i, params::bindSlot (parameters, i));
+    // Knobs that LFOs can move: the engine reads their modulated value.
+    auto modTarget = [this] (const juce::String& id)
+    {
+        auto* p = parameters.getParameter (id);
+        jassert (p != nullptr);
+        return modulation.addTarget (*p, parameters.getRawParameterValue (id));
+    };
 
-    engine.setEngineParams (parameters.getRawParameterValue (params::layerMode),
-                            parameters.getRawParameterValue (params::masterGain));
+    for (int i = 0; i < RackEngine::numSlots; ++i)
+    {
+        auto sp = params::bindSlot (parameters, i);
+        sp.gainDb  = modTarget (params::slotId (i, "gain"));
+        sp.pan     = modTarget (params::slotId (i, "pan"));
+        sp.attack  = modTarget (params::slotId (i, "attack"));
+        sp.release = modTarget (params::slotId (i, "release"));
+        for (int b = 0; b < RackEngine::numBuses; ++b)
+            sp.sends[(size_t) b] = modTarget (params::slotId (i, params::sendName (b)));
+        engine.setParams (i, sp);
+    }
+
+    engine.setEngineParams (parameters.getRawParameterValue (params::layerMode), modTarget (params::masterGain));
     for (int b = 0; b < RackEngine::numBuses; ++b)
-        engine.setBusReturnParam (b, parameters.getRawParameterValue (params::busReturnId (b)));
+        engine.setBusReturnParam (b, modTarget (params::busReturnId (b)));
+
+    for (int l = 0; l < ModulationEngine::numLfos; ++l)
+    {
+        ModulationEngine::LfoParams lp;
+        lp.rateHz   = parameters.getRawParameterValue (params::lfoId (l, "rate"));
+        lp.sync     = parameters.getRawParameterValue (params::lfoId (l, "sync"));
+        lp.division = parameters.getRawParameterValue (params::lfoId (l, "division"));
+        lp.shape    = parameters.getRawParameterValue (params::lfoId (l, "shape"));
+        lp.phase    = parameters.getRawParameterValue (params::lfoId (l, "phase"));
+        lp.retrig   = parameters.getRawParameterValue (params::lfoId (l, "retrig"));
+        modulation.setLfoParams (l, lp);
+    }
 
     uiMidiBlock.ensureSize (2048);
 }
@@ -41,6 +69,7 @@ PatchedProcessor::~PatchedProcessor()
 void PatchedProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     uiMidi.reset (sampleRate);
+    modulation.prepare (sampleRate);
     engine.prepare (sampleRate, samplesPerBlock);
 }
 
@@ -64,13 +93,15 @@ void PatchedProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     uiMidiBlock.clear();
     uiMidi.removeNextBlockOfMessages (uiMidiBlock, numSamples);
     midi.addEvents (uiMidiBlock, 0, numSamples, 0);
-    scanIncomingMidi (midi);
+    const bool noteStarted = scanIncomingMidi (midi);
 
+    modulation.process (numSamples, getPlayHead(), noteStarted);
     engine.process (buffer, midi);
 }
 
-void PatchedProcessor::scanIncomingMidi (const juce::MidiBuffer& midi) noexcept
+bool PatchedProcessor::scanIncomingMidi (const juce::MidiBuffer& midi) noexcept
 {
+    bool noteStarted = false;
     for (const auto metadata : midi)
     {
         const auto m = metadata.getMessage();
@@ -89,8 +120,27 @@ void PatchedProcessor::scanIncomingMidi (const juce::MidiBuffer& midi) noexcept
         {
             midiActivity.lastNoteOn.store (m.getNoteNumber(), std::memory_order_relaxed);
             midiActivity.noteOnCounter.fetch_add (1, std::memory_order_release);
+            noteStarted = true;
         }
     }
+    return noteStarted;
+}
+
+void PatchedProcessor::assignLfo (int lfo, const juce::String& parameterId)
+{
+    if (modulation.assign (lfo, parameterId, 0.5f) >= 0)
+        listeners.call ([] (Listener& l) { l.modulationChanged(); });
+}
+
+void PatchedProcessor::removeModulation (int index)
+{
+    modulation.removeAssignment (index);
+    listeners.call ([] (Listener& l) { l.modulationChanged(); });
+}
+
+void PatchedProcessor::setModulationDepth (int index, float depth)
+{
+    modulation.setDepth (index, depth);
 }
 
 void PatchedProcessor::addUiMidi (const juce::MidiMessage& m)
@@ -417,8 +467,16 @@ void PatchedProcessor::removeRack (int slot)
         removed->chainXml = RackState::createChainXml (slot, engine.getInserts (slot));
     }
 
+    for (auto& [index, a] : modulation.getAssignments())
+        if (a.parameterId.startsWith (prefix))
+        {
+            removed->modulations.push_back (a);
+            modulation.removeAssignment (index);
+        }
+
     lastRemoved = std::move (removed);
     ++removalCount;
+    listeners.call ([] (Listener& l) { l.modulationChanged(); });
 
     clearChain (slot);
     clearSlot (slot);
@@ -467,6 +525,10 @@ void PatchedProcessor::undoRemove()
     order.insert (juce::jlimit (0, order.size(), removed->displayIndex), slot);
     setRackOrder (order);
 
+    for (auto& a : removed->modulations)
+        modulation.assign (a.lfo, params::slotId (slot, "") + a.parameterId.fromFirstOccurrenceOf ("_", false, false), a.depth);
+    listeners.call ([] (Listener& l) { l.modulationChanged(); });
+
     if (removed->chainXml != nullptr)
     {
         clearChain (slot);
@@ -512,6 +574,24 @@ std::unique_ptr<juce::XmlElement> PatchedProcessor::createRackXml()
     for (int b = 0; b < RackEngine::numBuses; ++b)
         effects->addChildElement (RackState::createChainXml (RackState::busChainBase + b, engine.getBusInserts (b)).release());
     effects->addChildElement (RackState::createChainXml (RackState::masterChainId, engine.getMasterInserts()).release());
+
+    auto* mod = root->createNewChildElement ("MODULATION");
+    for (auto& [index, a] : modulation.getAssignments())
+    {
+        auto* ax = mod->createNewChildElement ("ASSIGN");
+        ax->setAttribute ("lfo", a.lfo);
+        ax->setAttribute ("param", a.parameterId);
+        ax->setAttribute ("depth", (double) a.depth);
+    }
+    for (int l = 0; l < ModulationEngine::numLfos; ++l)
+    {
+        juce::StringArray points;
+        for (int p = 0; p < ModulationEngine::customPoints; ++p)
+            points.add (juce::String (modulation.getCustomPoint (l, p), 3));
+        auto* cx = mod->createNewChildElement ("CUSTOM");
+        cx->setAttribute ("lfo", l);
+        cx->setAttribute ("points", points.joinIntoString (","));
+    }
     return root;
 }
 
@@ -550,6 +630,20 @@ void PatchedProcessor::restoreRackXml (const juce::XmlElement& root)
         for (auto& entry : RackState::parseSlotsXml (*slotsXml))
             loadPluginIntoSlot (entry.index, entry.description, std::move (entry.pluginState),
                                 std::move (entry.originalXml), {});
+
+    modulation.clearAssignments();
+    if (auto* mod = root.getChildByName ("MODULATION"))
+    {
+        for (auto* ax : mod->getChildWithTagNameIterator ("ASSIGN"))
+            modulation.assign (ax->getIntAttribute ("lfo"), ax->getStringAttribute ("param"), (float) ax->getDoubleAttribute ("depth", 0.5));
+        for (auto* cx : mod->getChildWithTagNameIterator ("CUSTOM"))
+        {
+            const auto points = juce::StringArray::fromTokens (cx->getStringAttribute ("points"), ",", {});
+            for (int p = 0; p < juce::jmin (points.size(), ModulationEngine::customPoints); ++p)
+                modulation.setCustomPoint (cx->getIntAttribute ("lfo"), p, points[p].getFloatValue());
+        }
+    }
+    listeners.call ([] (Listener& l) { l.modulationChanged(); });
 
     if (auto* effects = root.getChildByName ("EFFECTS"))
         for (auto* chainXml : effects->getChildWithTagNameIterator ("CHAIN"))

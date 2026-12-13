@@ -1,6 +1,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "Engine/Ahdsr.h"
 #include "Engine/LayerRouter.h"
+#include "Engine/Modulation.h"
 #include "Engine/RackEngine.h"
 #include "State/RackState.h"
 #include "Parameters.h"
@@ -303,9 +304,52 @@ struct EffectChainTests : juce::UnitTest
     }
 };
 
+//==============================================================================
+class ModulationTests : public juce::UnitTest
+{
+public:
+    ModulationTests() : juce::UnitTest ("Modulation", "PATCHED") {}
+
+    void runTest() override
+    {
+        juce::AudioParameterFloat target { juce::ParameterID { "t", 1 }, "T", 0.0f, 1.0f, 0.5f };
+        std::atomic<float> base { 0.5f };
+        std::atomic<float> rate { 1.0f }, sync { 0.0f }, division { 8.0f }, shape { 4.0f }, phase { 0.0f }, retrig { 0.0f };
+
+        patched::ModulationEngine engine;
+        auto* effective = engine.addTarget (target, &base);
+        engine.setLfoParams (0, { &rate, &sync, &division, &shape, &phase, &retrig });
+        engine.prepare (1000.0);
+
+        beginTest ("Unassigned target follows its knob");
+        engine.process (100, nullptr, false);
+        expectWithinAbsoluteError (effective->load(), 0.5f, 1.0e-6f);
+
+        beginTest ("Square LFO at full depth swings the full range and stays in bounds");
+        expect (engine.assign (0, "t", 1.0f) >= 0);
+        float lo = 1.0f, hi = 0.0f;
+        for (int i = 0; i < 40; ++i)
+        {
+            engine.process (50, nullptr, false);
+            lo = juce::jmin (lo, effective->load());
+            hi = juce::jmax (hi, effective->load());
+        }
+        expect (lo >= 0.0f && hi <= 1.0f);
+        expect (hi - lo > 0.9f, "swing " + juce::String (hi - lo));
+
+        beginTest ("Removing the assignment returns the knob to its own value");
+        auto list = engine.getAssignments();
+        expectEquals ((int) list.size(), 1);
+        engine.removeAssignment (list.front().first);
+        engine.process (100, nullptr, false);
+        expectWithinAbsoluteError (effective->load(), 0.5f, 1.0e-6f);
+    }
+};
+
 static AhdsrTests ahdsrTests;
 static EffectChainTests effectChainTests;
 static GainLawTests gainLawTests;
 static LayerRouterTests layerRouterTests;
+static ModulationTests modulationTests;
 static RackRoutingTests rackRoutingTests;
 static RackStateTests rackStateTests;

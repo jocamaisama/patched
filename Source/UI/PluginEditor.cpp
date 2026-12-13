@@ -2,6 +2,7 @@
 #include "BrowserView.h"
 #include "EffectsView.h"
 #include "RackView.h"
+#include "ModulationView.h"
 #include "Parameters.h"
 
 namespace patched
@@ -31,12 +32,18 @@ PatchedEditor::PatchedEditor (PatchedProcessor& p)
     const auto tabColour = juce::Colour (0xff1f2024);
     tabs.addTab ("Rack",       tabColour, new RackView (p), true);
     tabs.addTab ("Effects",    tabColour, new EffectsView (p), true);
-    tabs.addTab ("Modulation", tabColour, new ComingSoon ("LFOS: COMING IN BUILD 4"), true);
+    tabs.addTab ("Modulation", tabColour, new ModulationView (p), true);
     tabs.addTab ("Presets",    tabColour, new ComingSoon ("PRESET LIBRARY: COMING IN BUILD 5"), true);
     tabs.addTab ("Plugin Scanner", tabColour, new BrowserView (p), true);
     tabs.setTabBarDepth (34);
     tabs.setOutline (0);
     addAndMakeVisible (tabs);
+
+    for (int l = 0; l < ModulationEngine::numLfos; ++l)
+    {
+        lfoChips.push_back (std::make_unique<LfoDragHandle> (l, true));
+        addAndMakeVisible (*lfoChips.back());
+    }
 
     addAndMakeVisible (saveButton);
     addAndMakeVisible (loadButton);
@@ -202,6 +209,12 @@ void PatchedEditor::resized()
     saveButton.setBounds (headerButtons.removeFromRight (110));
     headerButtons.removeFromRight (24);
     layerMode.setBounds (headerButtons.removeFromRight (130));
+    headerButtons.removeFromRight (72);
+    for (int l = (int) lfoChips.size(); --l >= 0;)
+    {
+        lfoChips[(size_t) l]->setBounds (headerButtons.removeFromRight (62));
+        headerButtons.removeFromRight (2);
+    }
 
     perfArea = r.removeFromBottom (juce::jlimit (110, 180, getHeight() / 5)).reduced (4, 4);
     auto perf = perfArea.reduced (36, 10);

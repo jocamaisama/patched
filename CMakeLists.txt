@@ -31,6 +31,7 @@ set(PATCHED_ENGINE_SOURCES
     Source/Engine/LayerRouter.cpp
     Source/Engine/Slot.cpp
     Source/Engine/EffectChain.cpp
+    Source/Engine/Modulation.cpp
     Source/Engine/RackEngine.cpp
     Source/Hosting/PluginHost.cpp
     Source/State/RackState.cpp)
@@ -59,6 +60,7 @@ target_sources(Patched PRIVATE
     Source/UI/PluginEditor.cpp
     Source/UI/RackLookAndFeel.cpp
     Source/UI/SlotFaceplate.cpp
+    Source/UI/ModulationView.cpp
     Source/UI/RackView.cpp
     Source/UI/EffectsView.cpp
     Source/UI/BrowserView.cpp

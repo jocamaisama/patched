@@ -107,7 +107,11 @@ void RackView::rebuild()
         else
         {
             next.push_back (std::make_unique<SlotFaceplate> (processor, slot));
-            content.addAndMakeVisible (*next.back());
+            auto* f = next.back().get();
+            content.addAndMakeVisible (*f);
+            f->onRackDragStart = [this, f] (const juce::MouseEvent& e) { startRackDrag (*f, e); };
+            f->onRackDrag      = [this] (const juce::MouseEvent& e) { continueRackDrag (e); };
+            f->onRackDragEnd   = [this] (const juce::MouseEvent& e) { endRackDrag (e); };
         }
     }
 
@@ -159,16 +163,78 @@ void RackView::resized()
     layoutContent();
 }
 
+int RackView::dropIndexFor (int y) const
+{
+    const int h = SlotFaceplate::preferredHeight;
+    return juce::jlimit (0, juce::jmax (0, (int) faceplates.size() - 1), (y - 4 + h / 2) / h);
+}
+
+void RackView::startRackDrag (SlotFaceplate& f, const juce::MouseEvent& e)
+{
+    if (faceplates.size() < 2)
+        return;
+    dragged = &f;
+    dragOffsetY = e.getMouseDownY() - f.getY();
+    dragMoved = false;
+    dropIndex = -1;
+}
+
+void RackView::continueRackDrag (const juce::MouseEvent& e)
+{
+    if (dragged == nullptr || e.getDistanceFromDragStart() < 4)
+        return;
+
+    dragMoved = true;
+    dragged->toFront (false);
+    const int top = juce::jlimit (0, content.getHeight() - dragged->getHeight(), e.y - dragOffsetY);
+    dropIndex = dropIndexFor (top + 0);
+    layoutContent();
+    dragged->setTopLeftPosition (0, top);
+    viewport.autoScroll (e.x, e.y - viewport.getViewPositionY(), 30, 12);
+}
+
+void RackView::endRackDrag (const juce::MouseEvent&)
+{
+    auto* f = dragged;
+    dragged = nullptr;
+
+    if (f != nullptr && dragMoved && dropIndex >= 0)
+    {
+        const int target = dropIndex;
+        dropIndex = -1;
+        processor.moveRack (f->getSlotIndex(), target); // rebuild() lays everything out again
+        return;
+    }
+
+    dropIndex = -1;
+    layoutContent();
+}
+
 void RackView::layoutContent()
 {
     const int w = viewport.getMaximumVisibleWidth();
     const int h = SlotFaceplate::preferredHeight;
     int y = 4;
 
+    // While dragging, the other racks close up and leave a gap where the dragged one would land.
+    int position = 0;
     for (auto& f : faceplates)
     {
+        if (f.get() == dragged && dropIndex >= 0)
+            continue;
+        if (dragged != nullptr && dropIndex >= 0 && position == dropIndex)
+        {
+            y += h;
+            ++position;
+        }
         f->setBounds (0, y, w, h);
         y += h;
+        ++position;
+    }
+    if (dragged != nullptr && dropIndex >= 0)
+    {
+        if (position == dropIndex) y += h;
+        dragged->setSize (w, h);
     }
 
     addPlate.setBounds (0, y + 4, w, 56);

@@ -51,6 +51,15 @@ private:
     juce::Rectangle<int> undoBar;
     int undoTicksLeft = 0;
     int removalsSeen = 0;
+
+    // Drag to reorder
+    void startRackDrag (SlotFaceplate&, const juce::MouseEvent&);
+    void continueRackDrag (const juce::MouseEvent&);
+    void endRackDrag (const juce::MouseEvent&);
+    int dropIndexFor (int y) const;
+    SlotFaceplate* dragged = nullptr;
+    int dragOffsetY = 0, dropIndex = -1;
+    bool dragMoved = false;
 };
 
 } // namespace patched

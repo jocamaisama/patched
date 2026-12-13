@@ -94,6 +94,9 @@ SlotFaceplate::SlotFaceplate (PatchedProcessor& p, int slotIndex)
     };
     keyRange.onLearnStateChanged = [this] (bool on) { learnButton.setToggleState (on, juce::dontSendNotification); };
 
+    setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+    setTooltip ("Drag the faceplate to change the display order of racks");
+
     refresh();
     updateEnvelopeControls();
     startTimerHz (20);
@@ -204,6 +207,11 @@ void SlotFaceplate::paint (juce::Graphics& g)
     lines.add (slot.getDisplayName().toUpperCase());
     lines.add (statusText.isNotEmpty() ? statusText : juce::String (slot.hasPlugin() ? "READY" : "PRESS LOAD"));
     RackLookAndFeel::drawLcd (g, lcdArea, lines);
+
+    // Grip lines on the left ear, a hint that the faceplate can be dragged.
+    g.setColour (juce::Colours::black.withAlpha (0.35f));
+    for (int i = -2; i <= 2; ++i)
+        g.drawHorizontalLine (getHeight() / 2 + i * 4, 9.0f, 25.0f);
 
     RackLookAndFeel::drawLed (g, ledArea, juce::Colour (0xff59ff7a), juce::jmin (1.0f, ledLevel * 4.0f));
 

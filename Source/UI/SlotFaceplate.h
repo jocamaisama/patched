@@ -29,6 +29,7 @@ public:
 
 /** One rack unit: the faceplate for a single slot. */
 class SlotFaceplate : public juce::Component,
+                      public juce::SettableTooltipClient,
                       private juce::Timer
 {
 public:
@@ -45,6 +46,12 @@ public:
     void refresh();
 
     static constexpr int preferredHeight = 168;
+
+    /** Drag on the faceplate itself (not on a control) to reorder racks. */
+    std::function<void (const juce::MouseEvent&)> onRackDragStart, onRackDrag, onRackDragEnd;
+    void mouseDown (const juce::MouseEvent& e) override   { if (onRackDragStart) onRackDragStart (e.getEventRelativeTo (getParentComponent())); }
+    void mouseDrag (const juce::MouseEvent& e) override   { if (onRackDrag) onRackDrag (e.getEventRelativeTo (getParentComponent())); }
+    void mouseUp (const juce::MouseEvent& e) override     { if (onRackDragEnd) onRackDragEnd (e.getEventRelativeTo (getParentComponent())); }
 
 private:
     void timerCallback() override;

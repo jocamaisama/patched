@@ -123,6 +123,7 @@ void PatchedProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     midi.addEvents (uiMidiBlock, 0, numSamples, 0);
     const bool noteStarted = scanIncomingMidi (midi);
 
+    hostPlayHead.source = getPlayHead();   // hosted plugins see the DAW's tempo and transport through this
     modulation.process (numSamples, getPlayHead(), noteStarted);
     engine.process (buffer, midi);
 }
@@ -210,6 +211,8 @@ void PatchedProcessor::installPlugin (int slot, std::unique_ptr<juce::AudioPlugi
     std::unique_ptr<juce::AudioPluginInstance> old;
     {
         const juce::ScopedLock sl (slotStructureLock);
+        if (plugin != nullptr)
+            plugin->setPlayHead (&hostPlayHead);
         old = engine.getSlot (slot).setPlugin (std::move (plugin));
     }
     old.reset(); // the previous plugin is destroyed outside every lock
@@ -356,6 +359,8 @@ void PatchedProcessor::installEffect (int chainId, InsertSlot& insert, std::uniq
     std::unique_ptr<juce::AudioPluginInstance> old;
     {
         const juce::ScopedLock sl (slotStructureLock);
+        if (plugin != nullptr)
+            plugin->setPlayHead (&hostPlayHead);
         old = insert.setPlugin (std::move (plugin));
     }
     old.reset();

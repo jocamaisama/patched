@@ -707,6 +707,48 @@ public:
             expect (out.getRMSLevel (1, 0, block * 4) < 1.0e-6f);
         }
 
+        beginTest ("Envelope: delay, tension curves and tempo sync");
+        {
+            SamplerEnvelope::Parameters p;
+            p.delay = 0.1f; p.attack = 0.1f; p.hold = 0.0f; p.decay = 0.2f; p.sustain = 0.5f; p.release = 0.2f;
+            expectWithinAbsoluteError (SamplerEnvelope::levelAt (p, 0.05f, 1.0f), 0.0f, 1.0e-6f);    // still in the delay
+            expectWithinAbsoluteError (SamplerEnvelope::levelAt (p, 0.15f, 1.0f), 0.5f, 0.01f);      // half way up, straight line
+            p.attackTension = 0.8f;
+            expect (SamplerEnvelope::levelAt (p, 0.15f, 1.0f) < 0.2f, "positive tension starts slowly");
+            p.attackTension = -0.8f;
+            expect (SamplerEnvelope::levelAt (p, 0.15f, 1.0f) > 0.8f, "negative tension starts fast");
+            expectWithinAbsoluteError (SamplerEnvelope::levelAt (p, 0.6f, 1.0f), 0.5f, 1.0e-6f);     // sustain
+            expectWithinAbsoluteError (SamplerEnvelope::levelAt (p, 1.25f, 1.0f), 0.0f, 1.0e-6f);    // released
+
+            // The real-time envelope follows the same curve.
+            SamplerEnvelope env;
+            env.setSampleRate (1000.0);
+            env.setParameters (p);
+            env.noteOn();
+            float level = 0.0f;
+            for (int i = 0; i < 150; ++i) level = env.getNextSample();
+            expectWithinAbsoluteError (level, SamplerEnvelope::levelAt (p, 0.15f, 1.0f), 0.02f);
+
+            // Tempo sync: times are beats. At 120 BPM, 1 beat of attack = 0.5 s.
+            SamplerInstrument s;
+            *s.attack = 1.0f;
+            *s.tempoSync = true;
+            expectWithinAbsoluteError (s.getEnvelopeParameters().attack, 0.5f, 1.0e-4f);
+            expectEquals (s.attack->getCurrentValueAsText(), juce::String ("4 steps"));
+        }
+
+        beginTest ("A one-shot that decays to silence frees its voice");
+        {
+            SamplerInstrument s;
+            s.prepareToPlay (sr, block);
+            s.setSample (tone (220.0, sr, 2.0, false), sr, "Hat", {}, false);
+            *s.attack = 0.0f;
+            *s.decay = 0.1f;
+            *s.sustain = 0.0f;
+            renderEvents ({ &s }, { { { 0, on (60) } } }, (int) (sr * 0.2));
+            expectEquals (s.getNumSoundingVoices(), 0);
+        }
+
         beginTest ("State round trip keeps settings and loop");
         {
             const auto file = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("patched-sample", ".wav");

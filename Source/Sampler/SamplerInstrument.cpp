@@ -13,11 +13,36 @@ namespace
         return r;
     }
 
+    juce::String formatSeconds (float v)
+    {
+        return v < 1.0f ? juce::String (juce::roundToInt (v * 1000.0f)) + " ms" : juce::String (v, 2) + " s";
+    }
+
     juce::AudioParameterFloatAttributes secondsText()
+    {
+        return juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return formatSeconds (v); });
+    }
+
+    /** Envelope times: seconds, or with tempo sync on, beats shown as 16th-note steps. */
+    juce::AudioParameterFloatAttributes envelopeTimeText (const juce::AudioParameterBool* const* sync)
+    {
+        return juce::AudioParameterFloatAttributes().withStringFromValueFunction ([sync] (float v, int)
+        {
+            if (*sync != nullptr && (*sync)->get())
+            {
+                const float steps = v * 4.0f;
+                return juce::String (steps, steps < 10.0f ? 2 : 1).trimCharactersAtEnd ("0").trimCharactersAtEnd (".")
+                       + (std::abs (steps - 1.0f) < 0.005f ? " step" : " steps");
+            }
+            return formatSeconds (v);
+        });
+    }
+
+    juce::AudioParameterFloatAttributes tensionText()
     {
         return juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
         {
-            return v < 1.0f ? juce::String (juce::roundToInt (v * 1000.0f)) + " ms" : juce::String (v, 2) + " s";
+            return juce::String (juce::roundToInt (v * 100.0f)) + "%";
         });
     }
 
@@ -37,13 +62,13 @@ SamplerInstrument::SamplerInstrument()
     : juce::AudioPluginInstance (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true))
 {
     using PF = juce::AudioParameterFloat;
-    juce::AudioProcessor::addParameter (attack  = new PF (juce::ParameterID { "attack", 1 },  "Attack",  timeRange (10.0f, 0.5f), 0.002f, secondsText()));
-    juce::AudioProcessor::addParameter (hold    = new PF (juce::ParameterID { "hold", 1 },    "Hold",    timeRange (10.0f, 0.5f), 0.0f, secondsText()));
-    juce::AudioProcessor::addParameter (decay   = new PF (juce::ParameterID { "decay", 1 },   "Decay",   timeRange (20.0f, 1.0f), 0.3f, secondsText()));
+    juce::AudioProcessor::addParameter (attack  = new PF (juce::ParameterID { "attack", 1 },  "Attack",  timeRange (10.0f, 0.5f), 0.002f, envelopeTimeText (&tempoSync)));
+    juce::AudioProcessor::addParameter (hold    = new PF (juce::ParameterID { "hold", 1 },    "Hold",    timeRange (10.0f, 0.5f), 0.0f, envelopeTimeText (&tempoSync)));
+    juce::AudioProcessor::addParameter (decay   = new PF (juce::ParameterID { "decay", 1 },   "Decay",   timeRange (20.0f, 1.0f), 0.3f, envelopeTimeText (&tempoSync)));
     juce::AudioProcessor::addParameter (sustain = new PF (juce::ParameterID { "sustain", 1 }, "Sustain", juce::NormalisableRange<float> (0.0f, 1.0f), 1.0f,
                                     juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
                                     { return juce::String (juce::roundToInt (v * 100.0f)) + "%"; })));
-    juce::AudioProcessor::addParameter (release = new PF (juce::ParameterID { "release", 1 }, "Release", timeRange (20.0f, 1.0f), 0.25f, secondsText()));
+    juce::AudioProcessor::addParameter (release = new PF (juce::ParameterID { "release", 1 }, "Release", timeRange (20.0f, 1.0f), 0.25f, envelopeTimeText (&tempoSync)));
     juce::AudioProcessor::addParameter (rootNote = new juce::AudioParameterInt (juce::ParameterID { "root", 1 }, "Root note", 0, 127, 60,
                                     juce::AudioParameterIntAttributes().withStringFromValueFunction ([] (int v, int)
                                     { return analysis::noteName (v); })
@@ -97,6 +122,11 @@ SamplerInstrument::SamplerInstrument()
     juce::AudioProcessor::addParameter (cutSelf = new juce::AudioParameterBool (juce::ParameterID { "cutself", 1 }, "Cut self", false));
     juce::AudioProcessor::addParameter (reverse = new juce::AudioParameterBool (juce::ParameterID { "reverse", 1 }, "Reverse", false));
     juce::AudioProcessor::addParameter (normalize = new juce::AudioParameterBool (juce::ParameterID { "normalize", 1 }, "Normalize", false));
+    juce::AudioProcessor::addParameter (delay = new PF (juce::ParameterID { "delay", 1 }, "Delay", timeRange (10.0f, 0.5f), 0.0f, envelopeTimeText (&tempoSync)));
+    juce::AudioProcessor::addParameter (attackTension  = new PF (juce::ParameterID { "atension", 1 }, "Attack tension",  juce::NormalisableRange<float> (-1.0f, 1.0f, 0.01f), 0.0f, tensionText()));
+    juce::AudioProcessor::addParameter (decayTension   = new PF (juce::ParameterID { "dtension", 1 }, "Decay tension",   juce::NormalisableRange<float> (-1.0f, 1.0f, 0.01f), 0.0f, tensionText()));
+    juce::AudioProcessor::addParameter (releaseTension = new PF (juce::ParameterID { "rtension", 1 }, "Release tension", juce::NormalisableRange<float> (-1.0f, 1.0f, 0.01f), 0.0f, tensionText()));
+    juce::AudioProcessor::addParameter (tempoSync = new juce::AudioParameterBool (juce::ParameterID { "envsync", 1 }, "Envelope tempo sync", false));
 
     for (auto& p : shownPositions)
         p.store (-1.0f);
@@ -434,6 +464,22 @@ int SamplerInstrument::getPlayPositions (float* positions, int max) const noexce
 }
 
 //==============================================================================
+SamplerEnvelope::Parameters SamplerInstrument::getEnvelopeParameters() const noexcept
+{
+    const float scale = tempoSync->get() ? (float) getSecondsPerBeat() : 1.0f;
+    SamplerEnvelope::Parameters p;
+    p.delay   = delay->get()   * scale;
+    p.attack  = attack->get()  * scale;
+    p.hold    = hold->get()    * scale;
+    p.decay   = decay->get()   * scale;
+    p.sustain = sustain->get();
+    p.release = release->get() * scale;
+    p.attackTension  = attackTension->get();
+    p.decayTension   = decayTension->get();
+    p.releaseTension = releaseTension->get();
+    return p;
+}
+
 double SamplerInstrument::semisFor (int note) const noexcept
 {
     return note - rootNote->get() + transpose->get() + fineTune->get() / 100.0;
@@ -679,7 +725,12 @@ void SamplerInstrument::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         return;
     }
 
-    Ahdsr::Parameters env { attack->get(), hold->get(), decay->get(), sustain->get(), release->get() };
+    if (auto* head = getPlayHead())
+        if (const auto position = head->getPosition())
+            if (const auto tempo = position->getBpm(); tempo.hasValue() && *tempo > 0.0)
+                bpm.store (*tempo, std::memory_order_relaxed);
+
+    const auto env = getEnvelopeParameters();
     for (auto& v : voices)
         v.envelope.setParameters (env);
 

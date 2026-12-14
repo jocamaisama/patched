@@ -191,6 +191,19 @@ private:
                              std::unique_ptr<juce::XmlElement> fallbackXml, LoadCallback onDone);
 
     juce::AudioProcessorValueTreeState parameters;
+    /** Passes the DAW's play head (tempo, transport) on to every hosted plugin. */
+    struct ForwardingPlayHead : public juce::AudioPlayHead
+    {
+        std::atomic<juce::AudioPlayHead*> source { nullptr };
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            if (auto* s = source.load (std::memory_order_relaxed))
+                return s->getPosition();
+            return {};
+        }
+    };
+    ForwardingPlayHead hostPlayHead;   // declared before the engine, so it outlives the plugins
+
     RackEngine engine;
     std::shared_ptr<CutGroupBus> cutGroups = std::make_shared<CutGroupBus>();
     ModulationEngine modulation;

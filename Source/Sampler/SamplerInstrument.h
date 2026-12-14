@@ -2,7 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
-#include "Engine/Ahdsr.h"
+#include "SamplerEnvelope.h"
 #include "SampleAnalysis.h"
 
 namespace patched
@@ -129,6 +129,16 @@ public:
     juce::AudioParameterBool*  cutSelf;          // a new note stops this rack's previous notes
     juce::AudioParameterBool*  reverse;
     juce::AudioParameterBool*  normalize;
+    juce::AudioParameterFloat* delay;
+    juce::AudioParameterFloat* attackTension;    // -1..1
+    juce::AudioParameterFloat* decayTension;
+    juce::AudioParameterFloat* releaseTension;
+    juce::AudioParameterBool*  tempoSync = nullptr;   // envelope times in beats instead of seconds
+
+    /** The envelope as it will play now, in seconds (tempo sync applied). */
+    SamplerEnvelope::Parameters getEnvelopeParameters() const noexcept;
+    /** Seconds per beat at the current tempo (the DAW's, or 120 BPM). */
+    double getSecondsPerBeat() const noexcept             { return 60.0 / juce::jmax (1.0, bpm.load()); }
 
     //==============================================================================
     const juce::String getName() const override;
@@ -137,7 +147,7 @@ public:
     void releaseResources() override {}
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using juce::AudioPluginInstance::processBlock;
-    double getTailLengthSeconds() const override          { return release->get(); }
+    double getTailLengthSeconds() const override          { return getEnvelopeParameters().release; }
     bool acceptsMidi() const override                     { return true; }
     bool producesMidi() const override                    { return false; }
     bool isBusesLayoutSupported (const BusesLayout&) const override;
@@ -170,7 +180,7 @@ private:
         bool dying = false;
         bool held = false;
         juce::uint64 age = 0;
-        Ahdsr envelope;
+        SamplerEnvelope envelope;
         bool isActive() const noexcept   { return note >= 0; }
         bool isSounding() const noexcept { return note >= 0 && ! dying; }
     };
@@ -216,6 +226,7 @@ private:
     bool appliedReverse = false;
     std::atomic<float> normalizeGain { 1.0f };
     std::atomic<int> soundingVoices { 0 };
+    std::atomic<double> bpm { 120.0 };
     std::array<bool, 128> sustainedNotes {};
     double hostRate = 44100.0;
 

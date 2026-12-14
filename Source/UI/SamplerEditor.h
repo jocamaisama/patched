@@ -58,6 +58,49 @@ private:
     int hover = -1;
 };
 
+/** FL-style envelope view: drag the points to set delay, attack, hold, decay,
+    sustain and release, and the small circles between them to bend the curves. */
+class EnvelopeGraph : public juce::Component,
+                      public juce::SettableTooltipClient,
+                      private juce::Timer
+{
+public:
+    explicit EnvelopeGraph (SamplerInstrument&);
+    void paint (juce::Graphics&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override   { hover = none; repaint(); }
+
+private:
+    enum Handle { none = 0, delayEnd, attackEnd, holdEnd, decayEnd, releaseEnd, attackCurve, decayCurve, releaseCurve };
+
+    struct Layout
+    {
+        juce::Rectangle<float> area;
+        float scale = 1.0f;     // pixels per square-root second (short times stay visible next to long ones)
+        float x[7] {};          // start, delay end, attack end, hold end, decay end, sustain end, release end
+        float yFor (float level) const   { return area.getBottom() - level * area.getHeight(); }
+    };
+
+    void timerCallback() override;
+    Layout makeLayout (float scale) const;
+    float autoScale() const;
+    juce::Point<float> handlePosition (const Layout&, Handle) const;
+    Handle handleAt (juce::Point<float>) const;
+    std::vector<juce::RangedAudioParameter*> paramsFor (Handle) const;
+    juce::String describe (Handle) const;
+
+    SamplerInstrument& sampler;
+    Handle hover = none, dragging = none;
+    Layout dragLayout;
+    float dragStartTension = 0.0f;
+    juce::Point<float> dragStart;
+    std::array<float, 11> lastValues {};
+};
+
 /** The sampler rack's editor window, in three pages like FL's Sampler:
     Sample (waveform, start/end, loop, tuning, root key), Envelope, and Voices
     (poly/mono/porta, slide, max polyphony, cut groups). */
@@ -137,6 +180,7 @@ private:
     RackLookAndFeel lookAndFeel;
     SampleWaveform waveform;
     RootKeyboard rootKeys;
+    EnvelopeGraph envelopeGraph;
     juce::TextButton loadButton { "Load sample..." }, smartLoopButton { "Smart Loop" }, rootButton { "Detect root" };
     std::array<juce::TextButton, numPages> pageButtons;
     juce::ComboBox modeBox, glideModeBox;
@@ -146,6 +190,8 @@ private:
     std::vector<std::unique_ptr<Toggle>> toggles;
     std::map<juce::String, Knob*> knobById;
     Toggle* legatoToggle = nullptr;
+    Toggle* syncToggle = nullptr;
+    bool lastSync = false;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String message;
     int page = samplePage;

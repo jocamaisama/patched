@@ -312,6 +312,293 @@ void RootKeyboard::mouseDown (const juce::MouseEvent& e)
 }
 
 //==============================================================================
+EnvelopeGraph::EnvelopeGraph (SamplerInstrument& s) : sampler (s)
+{
+    startTimerHz (20);
+}
+
+void EnvelopeGraph::timerCallback()
+{
+    const std::array<float, 11> now { sampler.delay->get(), sampler.attack->get(), sampler.hold->get(), sampler.decay->get(),
+                                      sampler.sustain->get(), sampler.release->get(), sampler.attackTension->get(),
+                                      sampler.decayTension->get(), sampler.releaseTension->get(),
+                                      sampler.tempoSync->get() ? 1.0f : 0.0f, (float) sampler.getSecondsPerBeat() };
+    if (now != lastValues)
+    {
+        lastValues = now;
+        repaint();
+    }
+}
+
+float EnvelopeGraph::autoScale() const
+{
+    const auto area = getLocalBounds().toFloat().withTrimmedTop (22.0f).reduced (16.0f, 18.0f);
+    const float sustainWidth = area.getWidth() * 0.14f;
+    float sum = 0.0f;
+    for (auto* p : { sampler.delay, sampler.attack, sampler.hold, sampler.decay, sampler.release })
+        sum += std::sqrt (p->get());
+    return (area.getWidth() - sustainWidth) / juce::jmax (sum, 2.4f);
+}
+
+EnvelopeGraph::Layout EnvelopeGraph::makeLayout (float scale) const
+{
+    Layout l;
+    l.area = getLocalBounds().toFloat().withTrimmedTop (22.0f).reduced (16.0f, 18.0f);
+    l.scale = scale;
+    const float sustainWidth = l.area.getWidth() * 0.14f;
+    l.x[0] = l.area.getX();
+    l.x[1] = l.x[0] + scale * std::sqrt (sampler.delay->get());
+    l.x[2] = l.x[1] + scale * std::sqrt (sampler.attack->get());
+    l.x[3] = l.x[2] + scale * std::sqrt (sampler.hold->get());
+    l.x[4] = l.x[3] + scale * std::sqrt (sampler.decay->get());
+    l.x[5] = l.x[4] + sustainWidth;
+    l.x[6] = l.x[5] + scale * std::sqrt (sampler.release->get());
+    return l;
+}
+
+juce::Point<float> EnvelopeGraph::handlePosition (const Layout& l, Handle h) const
+{
+    const float sus = sampler.sustain->get();
+    switch (h)
+    {
+        case delayEnd:     return { l.x[1], l.yFor (0.0f) };
+        case attackEnd:    return { l.x[2], l.yFor (1.0f) };
+        case holdEnd:      return { l.x[3], l.yFor (1.0f) };
+        case decayEnd:     return { l.x[4], l.yFor (sus) };
+        case releaseEnd:   return { l.x[6], l.yFor (0.0f) };
+        case attackCurve:  return { (l.x[1] + l.x[2]) * 0.5f, l.yFor (SamplerEnvelope::shape (0.5f, sampler.attackTension->get())) };
+        case decayCurve:   return { (l.x[3] + l.x[4]) * 0.5f, l.yFor (1.0f - (1.0f - sus) * SamplerEnvelope::shape (0.5f, sampler.decayTension->get())) };
+        case releaseCurve: return { (l.x[5] + l.x[6]) * 0.5f, l.yFor (sus * (1.0f - SamplerEnvelope::shape (0.5f, sampler.releaseTension->get()))) };
+        case none:
+        default:           return {};
+    }
+}
+
+EnvelopeGraph::Handle EnvelopeGraph::handleAt (juce::Point<float> p) const
+{
+    const auto l = makeLayout (autoScale());
+    Handle best = none;
+    float bestDistance = 11.0f;
+    // Later handles win ties, so a zero-length segment's end point can still be pulled out.
+    for (auto h : { attackCurve, decayCurve, releaseCurve, delayEnd, attackEnd, holdEnd, decayEnd, releaseEnd })
+    {
+        const float d = handlePosition (l, h).getDistanceFrom (p);
+        if (d <= bestDistance)
+        {
+            bestDistance = d;
+            best = h;
+        }
+    }
+    return best;
+}
+
+std::vector<juce::RangedAudioParameter*> EnvelopeGraph::paramsFor (Handle h) const
+{
+    switch (h)
+    {
+        case delayEnd:     return { sampler.delay };
+        case attackEnd:    return { sampler.attack };
+        case holdEnd:      return { sampler.hold };
+        case decayEnd:     return { sampler.decay, sampler.sustain };
+        case releaseEnd:   return { sampler.release };
+        case attackCurve:  return { sampler.attackTension };
+        case decayCurve:   return { sampler.decayTension };
+        case releaseCurve: return { sampler.releaseTension };
+        case none:
+        default:           return {};
+    }
+}
+
+juce::String EnvelopeGraph::describe (Handle h) const
+{
+    juce::StringArray parts;
+    for (auto* p : paramsFor (h))
+        parts.add (p->getName (30) + ": " + p->getCurrentValueAsText());
+    return parts.joinIntoString ("   ");
+}
+
+void EnvelopeGraph::paint (juce::Graphics& g)
+{
+    auto bounds = getLocalBounds().toFloat();
+    g.setColour (juce::Colour (0xff0d1412));
+    g.fillRoundedRectangle (bounds, 4.0f);
+    g.setColour (juce::Colours::black);
+    g.drawRoundedRectangle (bounds.reduced (0.5f), 4.0f, 1.0f);
+
+    const auto l = makeLayout (dragging != none ? dragLayout.scale : autoScale());
+    const auto lineColour = juce::Colour (0xff57e39a);
+
+    // Grid: level lines, and a shaded sustain stretch (where the key is held).
+    g.setColour (juce::Colours::white.withAlpha (0.05f));
+    for (float level : { 0.25f, 0.5f, 0.75f, 1.0f })
+        g.drawHorizontalLine ((int) l.yFor (level), l.area.getX(), l.area.getRight());
+    g.fillRect (juce::Rectangle<float> (l.x[4], l.area.getY(), l.x[5] - l.x[4], l.area.getHeight()));
+    g.setColour (juce::Colours::white.withAlpha (0.35f));
+    g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+    g.drawText ("KEY UP", juce::Rectangle<float> (l.x[5] - 40.0f, l.area.getY() - 16.0f, 80.0f, 14.0f), juce::Justification::centred);
+    g.drawVerticalLine ((int) l.x[5], l.area.getY(), l.area.getBottom());
+
+    // The curve, drawn from the envelope's own maths.
+    const float sus = sampler.sustain->get();
+    const float aT = sampler.attackTension->get(), dT = sampler.decayTension->get(), rT = sampler.releaseTension->get();
+    juce::Path curve;
+    curve.startNewSubPath (l.x[0], l.yFor (0.0f));
+    curve.lineTo (l.x[1], l.yFor (0.0f));
+    auto segment = [&] (float x1, float x2, auto levelAt)
+    {
+        const int steps = juce::jmax (1, (int) (x2 - x1) / 2);
+        for (int i = 1; i <= steps; ++i)
+        {
+            const float t = (float) i / (float) steps;
+            curve.lineTo (x1 + (x2 - x1) * t, l.yFor (levelAt (t)));
+        }
+    };
+    segment (l.x[1], l.x[2], [aT] (float t) { return SamplerEnvelope::shape (t, aT); });
+    curve.lineTo (l.x[3], l.yFor (1.0f));
+    segment (l.x[3], l.x[4], [sus, dT] (float t) { return 1.0f - (1.0f - sus) * SamplerEnvelope::shape (t, dT); });
+    curve.lineTo (l.x[5], l.yFor (sus));
+    segment (l.x[5], l.x[6], [sus, rT] (float t) { return sus * (1.0f - SamplerEnvelope::shape (t, rT)); });
+
+    auto fill = curve;
+    fill.lineTo (l.x[6], l.yFor (0.0f));
+    fill.closeSubPath();
+    g.setGradientFill (juce::ColourGradient (lineColour.withAlpha (0.28f), 0.0f, l.area.getY(),
+                                             lineColour.withAlpha (0.03f), 0.0f, l.area.getBottom(), false));
+    g.fillPath (fill);
+    g.setColour (lineColour);
+    g.strokePath (curve, juce::PathStrokeType (2.0f));
+
+    // Handles: points are filled, curve handles are rings.
+    for (auto h : { delayEnd, attackEnd, holdEnd, decayEnd, releaseEnd, attackCurve, decayCurve, releaseCurve })
+    {
+        const auto pos = handlePosition (l, h);
+        const bool lit = h == hover || h == dragging;
+        const float r = lit ? 6.5f : 5.0f;
+        const auto box = juce::Rectangle<float> (r * 2.0f, r * 2.0f).withCentre (pos);
+        if (h >= attackCurve)
+        {
+            g.setColour (juce::Colour (0xff0d1412));
+            g.fillEllipse (box);
+            g.setColour (lit ? juce::Colours::white : lineColour.withAlpha (0.8f));
+            g.drawEllipse (box, 1.6f);
+        }
+        else
+        {
+            g.setColour (lit ? juce::Colours::white : lineColour);
+            g.fillEllipse (box);
+        }
+    }
+
+    // What the pointer is on, or a hint.
+    g.setFont (juce::FontOptions (12.0f));
+    g.setColour (juce::Colours::white.withAlpha (0.8f));
+    const auto shown = dragging != none ? dragging : hover;
+    auto text = shown != none ? describe (shown)
+                              : juce::String ("Drag the points to change the times and sustain; drag the rings up and down to bend the curves. Double-click resets.");
+    if (sampler.tempoSync->get())
+        text << "   (tempo sync: " << juce::String (60.0 / sampler.getSecondsPerBeat(), 1) << " BPM, 4 steps = 1 beat)";
+    g.drawText (text, getLocalBounds().reduced (10, 4), juce::Justification::topLeft);
+}
+
+void EnvelopeGraph::mouseMove (const juce::MouseEvent& e)
+{
+    const auto h = handleAt (e.position);
+    if (h != hover)
+    {
+        hover = h;
+        setMouseCursor (h == none ? juce::MouseCursor::NormalCursor
+                        : h >= attackCurve ? juce::MouseCursor::UpDownResizeCursor
+                        : h == decayEnd ? juce::MouseCursor::UpDownLeftRightResizeCursor
+                                        : juce::MouseCursor::LeftRightResizeCursor);
+        repaint();
+    }
+}
+
+void EnvelopeGraph::mouseDown (const juce::MouseEvent& e)
+{
+    dragging = handleAt (e.position);
+    if (dragging == none)
+        return;
+    dragLayout = makeLayout (autoScale());   // keep the scale still while dragging
+    dragStart = e.position;
+    if (auto ps = paramsFor (dragging); ! ps.empty())
+        dragStartTension = ps.front()->convertFrom0to1 (ps.front()->getValue());
+    sampler.beginEdit ("Edit envelope");
+    for (auto* p : paramsFor (dragging))
+        p->beginChangeGesture();
+}
+
+void EnvelopeGraph::mouseDrag (const juce::MouseEvent& e)
+{
+    if (dragging == none)
+        return;
+
+    auto set = [] (juce::RangedAudioParameter* p, float value)
+    {
+        p->setValueNotifyingHost (p->convertTo0to1 (p->getNormalisableRange().snapToLegalValue (value)));
+    };
+    auto timeFrom = [&] (float segmentStart)
+    {
+        const float x = juce::jmax (0.0f, e.position.x - segmentStart) / dragLayout.scale;
+        return x * x;
+    };
+
+    // Each point's segment starts where the previous point is now (the scale stays fixed during a drag).
+    const auto now = makeLayout (dragLayout.scale);
+    const float fine = e.mods.isShiftDown() ? 0.2f : 1.0f;
+    switch (dragging)
+    {
+        case delayEnd:   set (sampler.delay,   timeFrom (now.x[0])); break;
+        case attackEnd:  set (sampler.attack,  timeFrom (now.x[1])); break;
+        case holdEnd:    set (sampler.hold,    timeFrom (now.x[2])); break;
+        case decayEnd:
+            set (sampler.decay, timeFrom (now.x[3]));
+            set (sampler.sustain, (now.area.getBottom() - e.position.y) / now.area.getHeight());
+            break;
+        case releaseEnd: set (sampler.release, timeFrom (now.x[5])); break;
+        case attackCurve:
+        case decayCurve:
+        case releaseCurve:
+        {
+            // Up bows the curve upwards (fast start), whichever way the segment runs.
+            const float up = (dragStart.y - e.position.y) / 80.0f * fine;
+            const float direction = dragging == attackCurve ? -1.0f : 1.0f;
+            set (paramsFor (dragging).front(), dragStartTension + direction * up);
+            break;
+        }
+        case none:
+        default: break;
+    }
+    repaint();
+}
+
+void EnvelopeGraph::mouseUp (const juce::MouseEvent&)
+{
+    if (dragging == none)
+        return;
+    for (auto* p : paramsFor (dragging))
+        p->endChangeGesture();
+    sampler.endEdit();
+    dragging = none;
+    repaint();
+}
+
+void EnvelopeGraph::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    const auto h = handleAt (e.position);
+    if (h == none)
+        return;
+    sampler.beginEdit ("Reset envelope point");
+    for (auto* p : paramsFor (h))
+    {
+        p->beginChangeGesture();
+        p->setValueNotifyingHost (p->getDefaultValue());
+        p->endChangeGesture();
+    }
+    sampler.endEdit();
+}
+
+//==============================================================================
 SamplerEditor::ChoiceButtons::ChoiceButtons (juce::AudioParameterChoice& p, juce::UndoManager* um)
     : param (p),
       attachment (p, [this] (float v)
@@ -380,12 +667,13 @@ SamplerEditor::Toggle* SamplerEditor::addToggle (juce::AudioParameterBool& p, co
 }
 
 SamplerEditor::SamplerEditor (SamplerInstrument& s)
-    : juce::AudioProcessorEditor (s), sampler (s), waveform (s), rootKeys (s)
+    : juce::AudioProcessorEditor (s), sampler (s), waveform (s), rootKeys (s), envelopeGraph (s)
 {
     setLookAndFeel (&lookAndFeel);
 
     addChildComponent (waveform);
     addChildComponent (rootKeys);
+    addChildComponent (envelopeGraph);
     for (auto* b : { &loadButton, &smartLoopButton, &rootButton })
         addChildComponent (b);
     loadButton.onClick = [this] { chooseSample(); };
@@ -449,11 +737,17 @@ SamplerEditor::SamplerEditor (SamplerInstrument& s)
     addToggle (*sampler.reverse, "Reverse", samplePage, "Play the sample backwards");
     addToggle (*sampler.normalize, "Normalize", samplePage, "Raise the sample so its loudest peak is at full level");
     // Envelope page.
+    addKnob (*sampler.delay, "DELAY", envelopePage);
     addKnob (*sampler.attack, "ATTACK", envelopePage);
     addKnob (*sampler.hold, "HOLD", envelopePage);
     addKnob (*sampler.decay, "DECAY", envelopePage);
     addKnob (*sampler.sustain, "SUSTAIN", envelopePage);
     addKnob (*sampler.release, "RELEASE", envelopePage);
+    addKnob (*sampler.attackTension, "TENSION", envelopePage);
+    addKnob (*sampler.decayTension, "TENSION", envelopePage);
+    addKnob (*sampler.releaseTension, "TENSION", envelopePage);
+    syncToggle = addToggle (*sampler.tempoSync, "Tempo sync", envelopePage,
+                            "Envelope times follow the song tempo (shown in 16th-note steps) instead of seconds");
     // Voices page.
     addKnob (*sampler.maxPolyphony, "MAX VOICES", voicesPage);
     addKnob (*sampler.slide, "SLIDE", voicesPage);
@@ -490,6 +784,8 @@ std::vector<juce::Component*> SamplerEditor::pageComponents (int p)
         for (juce::Component* c : { (juce::Component*) &waveform, (juce::Component*) &rootKeys, (juce::Component*) &loadButton,
                                     (juce::Component*) &smartLoopButton, (juce::Component*) &rootButton, (juce::Component*) &modeBox })
             list.push_back (c);
+    if (p == envelopePage)
+        list.push_back (&envelopeGraph);
     if (p == voicesPage)
     {
         list.push_back (&glideModeBox);
@@ -565,6 +861,12 @@ void SamplerEditor::timerCallback()
         lastRoot = sampler.rootNote->get();
         rootKeys.repaint();
         repaint (keysLabelArea);
+    }
+    if (const bool sync = sampler.tempoSync->get(); sync != lastSync)
+    {
+        lastSync = sync;
+        for (auto* id : { "delay", "attack", "hold", "decay", "release" })
+            knobById[id]->slider.updateText();
     }
     updateModeControls();
 }
@@ -734,12 +1036,26 @@ void SamplerEditor::resized()
     }
     else if (page == envelopePage)
     {
-        auto env = r.removeFromTop (150).withSizeKeepingCentre (juce::jmin (r.getWidth(), 620), 150);
-        groups.push_back ({ env, "AMP ENVELOPE" });
-        auto in = env.withTrimmedTop (34).reduced (8, 6);
-        const int w = in.getWidth() / 5;
-        for (auto* id : { "attack", "hold", "decay", "sustain", "release" })
-            knobBox (knobById[id], in.removeFromLeft (w));
+        // Knobs in FL's order, tension knobs under the segment they bend.
+        auto env = r.removeFromBottom (206);
+        r.removeFromBottom (10);
+        envelopeGraph.setBounds (r);
+        groups.push_back ({ env, "VOLUME ENVELOPE" });
+        auto in = env.withTrimmedTop (30).reduced (8, 4);
+        auto right = in.removeFromRight (150);
+        syncToggle->button.setBounds (right.withSizeKeepingCentre (130, 30));
+        const int w = in.getWidth() / 6;
+        auto upper = in.removeFromTop (in.getHeight() / 2);
+        auto lower = in.withTrimmedTop (14);
+        const char* ids[] = { "delay", "attack", "hold", "decay", "sustain", "release" };
+        for (int i = 0; i < 6; ++i)
+        {
+            knobBox (knobById[ids[i]], upper.removeFromLeft (w));
+            auto cell = lower.removeFromLeft (w);
+            if (i == 1) knobBox (knobById["atension"], cell);
+            if (i == 3) knobBox (knobById["dtension"], cell);
+            if (i == 5) knobBox (knobById["rtension"], cell);
+        }
     }
     else
     {

@@ -990,6 +990,18 @@ public:
             expectEquals (parsed.pluginName, juce::String ("Keyscape"));
             expectEquals (parsed.component.toString(), juce::String ("STATE"));
 
+            // Real FL saves, when a folder of them is given (not kept in the repository).
+            if (const auto dir = juce::SystemStats::getEnvironmentVariable ("PATCHED_FST_DIR", {}); dir.isNotEmpty())
+                for (const auto& entry : juce::RangedDirectoryIterator (juce::File (dir), false, "*.fst"))
+                {
+                    const auto real = parse (entry.getFile());
+                    expect (real.ok(), entry.getFile().getFileName() + ": " + real.error);
+                    logMessage (entry.getFile().getFileName() + ": plugin \"" + real.pluginName + "\", component "
+                                + juce::String ((int) real.component.getSize()) + " bytes, controller "
+                                + juce::String ((int) real.controller.getSize()) + " bytes, starts "
+                                + juce::String::toHexString (real.component.getData(), juce::jmin (16, (int) real.component.getSize())));
+                }
+
             patched::SamplerInstrument s;   // not Keyscape: refused before anything changes
             juce::String message;
             expect (! apply (s, parsed, message));

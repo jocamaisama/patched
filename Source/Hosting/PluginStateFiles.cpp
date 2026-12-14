@@ -25,6 +25,26 @@ namespace
         return ((juce::uint32) a << 24) | ((juce::uint32) b << 16) | ((juce::uint32) c << 8) | (juce::uint32) d;
     }
 
+    /** Walks { id (4), size (8), data } records; false if they don't fit the data exactly. */
+    template <typename Fn>
+    bool readRecords (const juce::uint8* d, size_t size, Fn&& onRecord)
+    {
+        size_t r = 0;
+        int count = 0;
+        while (r + 12 <= size)
+        {
+            const auto id = readU32LE (d + r);
+            const auto length = (size_t) readU64LE (d + r + 4);
+            r += 12;
+            if (length > size - r)
+                return false;
+            onRecord (id, d + r, length);
+            r += length;
+            ++count;
+        }
+        return count > 0 && r == size;
+    }
+
     int hashLongs (const std::array<juce::uint32, 4>& longs)
     {
         juce::uint32 value = 0;   // the same hash JUCE uses for PluginDescription::uniqueId
@@ -206,31 +226,38 @@ Parsed parseFst (const juce::MemoryBlock& data)
         return p;
     }
 
-    // Fruity Wrapper data: a kind, then records of { id (4 bytes), size (8 bytes), data }.
-    const auto kind = readU32LE (pluginData);
-    if (kind != 8 && kind != 10)
+    // Fruity Wrapper data: a format number (8 to 12 seen so far), then records of
+    // { id (4 bytes), size (8 bytes), data }. FL's own plugins don't use this layout.
+    if (! readRecords (pluginData + 4, pluginDataSize - 4, [&p] (juce::uint32 recordId, const juce::uint8* rec, size_t recordSize)
+        {
+            switch (recordId)
+            {
+                case 52: if (recordSize == 16) p.vst3Guid.replaceAll (rec, 16); break;
+                case 53: p.component.replaceAll (rec, recordSize); break;
+                case 54: p.pluginName = juce::String::fromUTF8 (reinterpret_cast<const char*> (rec), (int) recordSize).trim(); break;
+                default: break;
+            }
+        }))
     {
         p.error = "This .fst is from one of FL's own plugins, not a VST, so PATCHED can't load it";
         return p;
     }
 
-    size_t r = 4;
-    while (r + 12 <= pluginDataSize)
+    // For VST3 plugins FL wraps the state in records too: 3 is the component state, 2 the controller's.
+    if (p.component.getSize() > 16 && readU32LE (static_cast<const juce::uint8*> (p.component.getData())) == 1)
     {
-        const auto recordId = readU32LE (pluginData + r);
-        const auto recordSize = (size_t) readU64LE (pluginData + r + 4);
-        r += 12;
-        if (r + recordSize > pluginDataSize)
-            break;
-        const auto* rec = pluginData + r;
-        switch (recordId)
+        juce::MemoryBlock component, controller;
+        bool sawComponent = false;
+        const auto* state = static_cast<const juce::uint8*> (p.component.getData());
+        if (readRecords (state + 4, p.component.getSize() - 4, [&] (juce::uint32 id, const juce::uint8* rec, size_t size)
+            {
+                if (id == 3) { component.replaceAll (rec, size); sawComponent = true; }
+                if (id == 2) controller.replaceAll (rec, size);
+            }) && sawComponent)
         {
-            case 52: if (recordSize == 16) p.vst3Guid.replaceAll (rec, 16); break;
-            case 53: p.component.replaceAll (rec, recordSize); break;
-            case 54: p.pluginName = juce::String::fromUTF8 (reinterpret_cast<const char*> (rec), (int) recordSize).trim(); break;
-            default: break;
+            p.component = component;
+            p.controller = controller;
         }
-        r += recordSize;
     }
 
     if (p.pluginName.isEmpty())

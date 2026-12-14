@@ -8,6 +8,7 @@
 #include "Engine/RackEngine.h"
 #include "Engine/Modulation.h"
 #include "Hosting/PluginHost.h"
+#include "Sampler/SamplerInstrument.h"
 
 namespace patched
 {
@@ -191,6 +192,7 @@ private:
 
     juce::AudioProcessorValueTreeState parameters;
     RackEngine engine;
+    std::shared_ptr<CutGroupBus> cutGroups = std::make_shared<CutGroupBus>();
     ModulationEngine modulation;
     PluginHost host;
 

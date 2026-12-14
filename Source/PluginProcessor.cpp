@@ -199,6 +199,7 @@ void PatchedProcessor::installPlugin (int slot, std::unique_ptr<juce::AudioPlugi
 
     if (auto* sampler = dynamic_cast<SamplerInstrument*> (plugin.get()))
     {
+        sampler->setCutGroupBus (cutGroups);
         sampler->snapshotForUndo = [this, slot] { return snapshotSlot (slot); };
         sampler->recordUndo = [this, slot] (const juce::String& name, std::unique_ptr<juce::XmlElement> before)
         {

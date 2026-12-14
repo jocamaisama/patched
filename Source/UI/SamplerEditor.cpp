@@ -237,14 +237,157 @@ void SampleWaveform::mouseUp (const juce::MouseEvent&)
 }
 
 //==============================================================================
+juce::Rectangle<float> RootKeyboard::keyBounds (int note) const
+{
+    int whites = 0;
+    for (int n = lowest; n <= highest; ++n)
+        if (! isBlack (n)) ++whites;
+    const float w = (float) getWidth() / (float) whites;
+    int index = 0;
+    for (int n = lowest; n < note; ++n)
+        if (! isBlack (n)) ++index;
+    const float h = (float) getHeight();
+    if (isBlack (note))
+        return { index * w - w * 0.32f, 0.0f, w * 0.64f, h * 0.6f };
+    return { index * w, 0.0f, w, h };
+}
+
+int RootKeyboard::noteAt (juce::Point<float> p) const
+{
+    for (int n = lowest; n <= highest; ++n)
+        if (isBlack (n) && keyBounds (n).contains (p))
+            return n;
+    for (int n = lowest; n <= highest; ++n)
+        if (! isBlack (n) && keyBounds (n).contains (p))
+            return n;
+    return -1;
+}
+
+void RootKeyboard::paint (juce::Graphics& g)
+{
+    const int root = sampler.rootNote->get();
+    const auto rootColour = juce::Colour (0xff3d8cff);
+    for (int pass = 0; pass < 2; ++pass)
+        for (int n = lowest; n <= highest; ++n)
+        {
+            if (isBlack (n) != (pass == 1))
+                continue;
+            auto k = keyBounds (n);
+            juce::Colour c = isBlack (n) ? juce::Colour (0xff1b1d1f) : juce::Colour (0xffe8e6df);
+            if (n == hover) c = c.interpolatedWith (rootColour, 0.35f);
+            if (n == root)  c = rootColour;
+            g.setColour (c);
+            g.fillRect (k.reduced (isBlack (n) ? 0.0f : 0.5f, 0.0f));
+            g.setColour (juce::Colours::black.withAlpha (0.6f));
+            g.drawRect (k, 0.6f);
+            if (n % 12 == 0)
+            {
+                g.setColour (n == root ? juce::Colours::white : juce::Colours::black.withAlpha (0.6f));
+                g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
+                g.drawText (analysis::noteName (n), k.removeFromBottom (14.0f), juce::Justification::centred);
+            }
+        }
+}
+
+void RootKeyboard::mouseMove (const juce::MouseEvent& e)
+{
+    const int n = noteAt (e.position);
+    if (n != hover)
+    {
+        hover = n;
+        setTooltip (n >= 0 ? "Set the root note to " + analysis::noteName (n) : juce::String());
+        repaint();
+    }
+}
+
+void RootKeyboard::mouseDown (const juce::MouseEvent& e)
+{
+    const int n = noteAt (e.position);
+    if (n < 0 || n == sampler.rootNote->get())
+        return;
+    sampler.rootNote->beginChangeGesture();
+    *sampler.rootNote = n;
+    sampler.rootNote->endChangeGesture();
+    repaint();
+}
+
+//==============================================================================
+SamplerEditor::ChoiceButtons::ChoiceButtons (juce::AudioParameterChoice& p, juce::UndoManager* um)
+    : param (p),
+      attachment (p, [this] (float v)
+      {
+          const int index = juce::roundToInt (v);
+          for (int i = 0; i < buttons.size(); ++i)
+              buttons[i]->setToggleState (i == index, juce::dontSendNotification);
+      }, um)
+{
+    for (int i = 0; i < p.choices.size(); ++i)
+    {
+        auto* b = buttons.add (new juce::TextButton (p.choices[i]));
+        b->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffffa53d));
+        b->onClick = [this, i] { attachment.setValueAsCompleteGesture ((float) i); };
+        addAndMakeVisible (b);
+    }
+    attachment.sendInitialUpdate();
+}
+
+void SamplerEditor::ChoiceButtons::resized()
+{
+    auto r = getLocalBounds();
+    const int w = r.getWidth() / juce::jmax (1, buttons.size());
+    for (auto* b : buttons)
+        b->setBounds (r.removeFromLeft (w).reduced (2, 0));
+}
+
+//==============================================================================
+SamplerEditor::Knob* SamplerEditor::addKnob (juce::RangedAudioParameter& p, const juce::String& caption, int onPage)
+{
+    auto k = std::make_unique<Knob>();
+    k->caption = caption;
+    k->page = onPage;
+    k->slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 70, 16);
+    k->slider.setDoubleClickReturnValue (true, p.convertFrom0to1 (p.getDefaultValue()));
+    k->attachment = std::make_unique<juce::SliderParameterAttachment> (p, k->slider);
+    // Show the parameter's own text ("C4", "250 ms", "-6.0 dB") rather than raw numbers.
+    k->slider.textFromValueFunction = [&p] (double v)
+    {
+        auto text = p.getText (p.convertTo0to1 ((float) v), 12);
+        return p.getLabel().isNotEmpty() ? text + " " + p.getLabel() : text;
+    };
+    k->slider.valueFromTextFunction = [&p] (const juce::String& t)
+    {
+        return (double) p.convertFrom0to1 (p.getValueForText (t.upToFirstOccurrenceOf (" ", false, false)));
+    };
+    k->slider.updateText();
+    addChildComponent (k->slider);
+    knobs.push_back (std::move (k));
+    knobById[p.getParameterID()] = knobs.back().get();
+    return knobs.back().get();
+}
+
+SamplerEditor::Toggle* SamplerEditor::addToggle (juce::AudioParameterBool& p, const juce::String& text, int onPage, const juce::String& tip)
+{
+    auto t = std::make_unique<Toggle>();
+    t->page = onPage;
+    t->button.setButtonText (text);
+    t->button.setClickingTogglesState (true);
+    t->button.setTooltip (tip);
+    t->button.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffffa53d));
+    t->attachment = std::make_unique<juce::ButtonParameterAttachment> (p, t->button);
+    addChildComponent (t->button);
+    toggles.push_back (std::move (t));
+    return toggles.back().get();
+}
+
 SamplerEditor::SamplerEditor (SamplerInstrument& s)
-    : juce::AudioProcessorEditor (s), sampler (s), waveform (s)
+    : juce::AudioProcessorEditor (s), sampler (s), waveform (s), rootKeys (s)
 {
     setLookAndFeel (&lookAndFeel);
 
-    addAndMakeVisible (waveform);
+    addChildComponent (waveform);
+    addChildComponent (rootKeys);
     for (auto* b : { &loadButton, &smartLoopButton, &rootButton })
-        addAndMakeVisible (b);
+        addChildComponent (b);
     loadButton.onClick = [this] { chooseSample(); };
     smartLoopButton.setTooltip ("Find a seamless loop in the sustained part of the sample");
     smartLoopButton.onClick = [this]
@@ -262,66 +405,112 @@ SamplerEditor::SamplerEditor (SamplerInstrument& s)
         }
         repaint (lcdArea);
     };
+    rootButton.setTooltip ("Find the root note again from the file name or the audio");
     rootButton.onClick = [this]
     {
         sampler.beginEdit ("Detect root");
         sampler.detectRoot();
         sampler.endEdit();
         message.clear();
-        repaint (lcdArea);
+        repaint();
     };
+
+    const char* pageNames[] = { "Sample", "Envelope", "Voices" };
+    for (int i = 0; i < numPages; ++i)
+    {
+        auto& b = pageButtons[(size_t) i];
+        b.setButtonText (pageNames[i]);
+        b.setRadioGroupId (4711);
+        b.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff6fe0c8));
+        b.onClick = [this, i] { showPage (i); };
+        addAndMakeVisible (b);
+    }
 
     modeBox.addItemList (sampler.mode->choices, 1);
     modeAttachment = std::make_unique<juce::ComboBoxParameterAttachment> (*sampler.mode, modeBox);
-    addAndMakeVisible (modeBox);
+    addChildComponent (modeBox);
+    glideModeBox.addItemList (sampler.glideMode->choices, 1);
+    glideModeBox.setTooltip ("Fixed time: every slide takes the Slide time. Fixed rate: Slide is the time to move one octave, so bigger jumps take longer.");
+    glideModeAttachment = std::make_unique<juce::ComboBoxParameterAttachment> (*sampler.glideMode, glideModeBox);
+    addChildComponent (glideModeBox);
+    voiceModeButtons = std::make_unique<ChoiceButtons> (*sampler.voiceMode, nullptr);
+    addChildComponent (*voiceModeButtons);
 
-    auto addKnob = [this] (juce::RangedAudioParameter& p, const juce::String& caption)
-    {
-        auto k = std::make_unique<Knob>();
-        k->caption = caption;
-        k->slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 70, 16);
-        k->slider.setDoubleClickReturnValue (true, p.convertFrom0to1 (p.getDefaultValue()));
-        k->attachment = std::make_unique<juce::SliderParameterAttachment> (p, k->slider);
-        // Show the parameter's own text ("C4", "250 ms", "-6.0 dB") rather than raw numbers.
-        k->slider.textFromValueFunction = [&p] (double v)
-        {
-            auto text = p.getText (p.convertTo0to1 ((float) v), 12);
-            return p.getLabel().isNotEmpty() ? text + " " + p.getLabel() : text;
-        };
-        k->slider.valueFromTextFunction = [&p] (const juce::String& t)
-        {
-            return (double) p.convertFrom0to1 (p.getValueForText (t.upToFirstOccurrenceOf (" ", false, false)));
-        };
-        k->slider.updateText();
-        addAndMakeVisible (k->slider);
-        knobs.push_back (std::move (k));
-        return knobs.back().get();
-    };
+    // Top bar, always visible.
+    addKnob (*sampler.pan, "PAN", -1);
+    addKnob (*sampler.level, "VOL", -1);
+    addKnob (*sampler.bendRange, "BEND RANGE", -1);
+    // Sample page.
+    addKnob (*sampler.transpose, "SEMI", samplePage);
+    addKnob (*sampler.fineTune, "FINE", samplePage);
+    addKnob (*sampler.crossfadeMs, "CROSSFADE", samplePage);
+    addKnob (*sampler.fadeInMs, "FADE IN", samplePage);
+    addKnob (*sampler.fadeOutMs, "FADE OUT", samplePage);
+    addToggle (*sampler.reverse, "Reverse", samplePage, "Play the sample backwards");
+    addToggle (*sampler.normalize, "Normalize", samplePage, "Raise the sample so its loudest peak is at full level");
+    // Envelope page.
+    addKnob (*sampler.attack, "ATTACK", envelopePage);
+    addKnob (*sampler.hold, "HOLD", envelopePage);
+    addKnob (*sampler.decay, "DECAY", envelopePage);
+    addKnob (*sampler.sustain, "SUSTAIN", envelopePage);
+    addKnob (*sampler.release, "RELEASE", envelopePage);
+    // Voices page.
+    addKnob (*sampler.maxPolyphony, "MAX VOICES", voicesPage);
+    addKnob (*sampler.slide, "SLIDE", voicesPage);
+    addKnob (*sampler.cutGroup, "CUT GROUP", voicesPage);
+    addKnob (*sampler.velocityAmount, "VELOCITY", voicesPage);
+    legatoToggle = addToggle (*sampler.legatoOnly, "Legato only", voicesPage,
+                              "Only slide when the new key is pressed while another key is still held");
+    addToggle (*sampler.cutSelf, "Cut self", voicesPage, "Each new note stops this rack's previous notes");
 
-    addKnob (*sampler.attack, "ATTACK");
-    addKnob (*sampler.hold, "HOLD");
-    addKnob (*sampler.decay, "DECAY");
-    addKnob (*sampler.sustain, "SUSTAIN");
-    addKnob (*sampler.release, "RELEASE");
-    addKnob (*sampler.rootNote, "ROOT");
-    addKnob (*sampler.transpose, "SEMI");
-    addKnob (*sampler.fineTune, "FINE");
-    bendKnob = addKnob (*sampler.bendRange, "BEND");
-    crossfadeKnob = addKnob (*sampler.crossfadeMs, "CROSSFADE");
-    fadeInKnob = addKnob (*sampler.fadeInMs, "FADE IN");
-    fadeOutKnob = addKnob (*sampler.fadeOutMs, "FADE OUT");
-    addKnob (*sampler.velocityAmount, "VELOCITY");
-    addKnob (*sampler.level, "LEVEL");
+    knobById["maxpoly"]->slider.setTooltip ("How many notes can sound at once (Poly and Porta). The oldest note fades out to make room.");
+    knobById["slide"]->slider.setTooltip ("How long the pitch takes to slide between notes in Mono and Porta");
+    knobById["cutgroup"]->slider.setTooltip ("Racks in the same cut group stop each other: e.g. put open and closed hi-hats in group 1");
 
     setResizable (true, true);
-    setResizeLimits (900, 440, 1900, 1000);
-    setSize (1060, 500);
+    setResizeLimits (920, 500, 1900, 1100);
+    setSize (1060, 560);
+    showPage (samplePage);
     startTimerHz (10);
 }
 
 SamplerEditor::~SamplerEditor()
 {
     setLookAndFeel (nullptr);
+}
+
+std::vector<juce::Component*> SamplerEditor::pageComponents (int p)
+{
+    std::vector<juce::Component*> list;
+    for (auto& k : knobs)
+        if (k->page == p) list.push_back (&k->slider);
+    for (auto& t : toggles)
+        if (t->page == p) list.push_back (&t->button);
+    if (p == samplePage)
+        for (juce::Component* c : { (juce::Component*) &waveform, (juce::Component*) &rootKeys, (juce::Component*) &loadButton,
+                                    (juce::Component*) &smartLoopButton, (juce::Component*) &rootButton, (juce::Component*) &modeBox })
+            list.push_back (c);
+    if (p == voicesPage)
+    {
+        list.push_back (&glideModeBox);
+        list.push_back (voiceModeButtons.get());
+    }
+    return list;
+}
+
+void SamplerEditor::showPage (int p)
+{
+    page = juce::jlimit (0, numPages - 1, p);
+    for (int i = 0; i < numPages; ++i)
+    {
+        pageButtons[(size_t) i].setToggleState (i == page, juce::dontSendNotification);
+        for (auto* c : pageComponents (i))
+            c->setVisible (i == page);
+    }
+    for (auto& k : knobs)
+        if (k->page < 0) k->slider.setVisible (true);
+    resized();
+    repaint();
 }
 
 bool SamplerEditor::isAudioFile (const juce::String& path)
@@ -361,7 +550,7 @@ void SamplerEditor::loadFile (const juce::File& f)
     sampler.endEdit();
     if (auto* w = findParentComponentOfClass<juce::DocumentWindow>())
         w->setName (sampler.getName());
-    repaint();
+    showPage (samplePage);
 }
 
 void SamplerEditor::timerCallback()
@@ -371,18 +560,35 @@ void SamplerEditor::timerCallback()
         lastChange = sampler.getChangeCount();
         repaint (lcdArea);
     }
+    if (sampler.rootNote->get() != lastRoot)
+    {
+        lastRoot = sampler.rootNote->get();
+        rootKeys.repaint();
+        repaint (keysLabelArea);
+    }
     updateModeControls();
 }
 
 void SamplerEditor::updateModeControls()
 {
-    const bool looping = sampler.mode->getIndex() == (int) SamplerInstrument::Mode::loop;
-    if (crossfadeKnob != nullptr && crossfadeKnob->slider.isEnabled() != looping)
+    auto dim = [] (juce::Component& c, bool on)
     {
-        crossfadeKnob->slider.setEnabled (looping);
-        crossfadeKnob->slider.setAlpha (looping ? 1.0f : 0.4f);
-        repaint();
-    }
+        if (c.isEnabled() != on)
+        {
+            c.setEnabled (on);
+            c.setAlpha (on ? 1.0f : 0.4f);
+        }
+    };
+    const bool looping = sampler.mode->getIndex() == (int) SamplerInstrument::Mode::loop;
+    dim (knobById["xfade"]->slider, looping);
+
+    const auto vm = (SamplerInstrument::VoiceMode) sampler.voiceMode->getIndex();
+    const bool sliding = vm != SamplerInstrument::VoiceMode::poly;
+    dim (knobById["slide"]->slider, sliding);
+    dim (glideModeBox, sliding);
+    dim (legatoToggle->button, sliding);
+    dim (knobById["maxpoly"]->slider, vm != SamplerInstrument::VoiceMode::mono);
+
     smartLoopButton.setEnabled (sampler.hasSample());
     rootButton.setEnabled (sampler.hasSample());
 }
@@ -398,21 +604,45 @@ void SamplerEditor::paint (juce::Graphics& g)
     lines.add (message.isNotEmpty() ? message : sampler.getAnalysisText());
     RackLookAndFeel::drawLcd (g, lcdArea.toFloat(), lines);
 
-    g.setColour (RackLookAndFeel::panelText.withAlpha (0.8f));
-    g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
-    for (auto [area, title] : { std::pair<juce::Rectangle<int>, const char*> { envArea, "AMP ENVELOPE" }, { pitchArea, "PITCH" },
-                                { loopArea, "PLAY / LOOP / FADES" }, { outArea, "OUTPUT" } })
+    for (auto& [area, title] : groups)
     {
         g.setColour (juce::Colours::black.withAlpha (0.25f));
         g.fillRoundedRectangle (area.toFloat(), 4.0f);
         g.setColour (RackLookAndFeel::panelText.withAlpha (0.8f));
+        g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
         g.drawText (title, area.withHeight (18).reduced (8, 0), juce::Justification::centredLeft);
     }
 
+    g.setColour (RackLookAndFeel::panelText.withAlpha (0.8f));
     g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
     for (auto& k : knobs)
-        g.drawText (k->caption, k->slider.getBounds().withY (k->slider.getY() - 13).withHeight (12), juce::Justification::centred);
-    g.drawText ("PLAY MODE", modeBox.getBounds().translated (0, -14).withHeight (12), juce::Justification::centredLeft);
+        if (k->slider.isVisible())
+            g.drawText (k->caption, k->slider.getBounds().withY (k->slider.getY() - 13).withHeight (12), juce::Justification::centred);
+    for (auto& [area, text] : captions)
+        g.drawText (text, area, juce::Justification::centredLeft);
+
+    if (page == samplePage)
+    {
+        g.setColour (RackLookAndFeel::panelText);
+        g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+        auto label = keysLabelArea;
+        g.drawText ("ROOT NOTE", label.removeFromTop (16), juce::Justification::centredLeft);
+        g.setFont (juce::FontOptions (22.0f, juce::Font::bold));
+        g.setColour (juce::Colour (0xff3d8cff).brighter (0.4f));
+        g.drawText (analysis::noteName (sampler.rootNote->get()), label.removeFromTop (28), juce::Justification::centredLeft);
+    }
+    else if (page == voicesPage)
+    {
+        g.setColour (RackLookAndFeel::panelText.withAlpha (0.75f));
+        g.setFont (juce::FontOptions (13.0f));
+        const auto help = juce::String ("Poly: every key plays its own note.\n"
+                                        "Mono: one note at a time. A key pressed while another is held slides to the new pitch without restarting the sample; "
+                                        "letting go slides back to the key still held.\n"
+                                        "Porta: every key plays its own note, but each new note slides in from the pitch of the last one.\n"
+                                        "Legato only: slide only when keys overlap.  Cut group: racks in the same group stop each other (open and closed hi-hats).");
+        auto area = getLocalBounds().reduced (30, 0).withTrimmedTop (groups.empty() ? 0 : groups.back().first.getBottom() + 16).withTrimmedBottom (20);
+        g.drawFittedText (help, area, juce::Justification::topLeft, 8);
+    }
 
     if (dropHover)
     {
@@ -426,53 +656,121 @@ void SamplerEditor::paint (juce::Graphics& g)
 
 void SamplerEditor::resized()
 {
-    auto r = getLocalBounds().reduced (22, 18);
+    groups.clear();
+    captions.clear();
+    auto r = getLocalBounds().reduced (22, 16);
 
-    auto top = r.removeFromTop (46);
-    auto buttons = top.removeFromRight (360);
-    lcdArea = top.withTrimmedRight (10);
-    buttons = buttons.withSizeKeepingCentre (buttons.getWidth(), 30);
-    loadButton.setBounds (buttons.removeFromLeft (130));
-    buttons.removeFromLeft (6);
-    smartLoopButton.setBounds (buttons.removeFromLeft (110));
-    buttons.removeFromLeft (6);
-    rootButton.setBounds (buttons);
-
-    r.removeFromTop (10);
-    auto controls = r.removeFromBottom (150);
-    r.removeFromBottom (10);
-    waveform.setBounds (r);
-
-    // Four groups: envelope (5 knobs), pitch (3), loop (mode + crossfade), output (velocity, level).
-    const int unit = controls.getWidth() / 17;
-    envArea   = controls.removeFromLeft (unit * 5).reduced (3, 0);
-    pitchArea = controls.removeFromLeft (unit * 4).reduced (3, 0);
-    loopArea  = controls.removeFromLeft (unit * 6).reduced (3, 0);
-    outArea   = controls.reduced (3, 0);
-
-    auto place = [] (juce::Rectangle<int> area, std::vector<Knob*> ks)
+    auto knobBox = [] (Knob* k, juce::Rectangle<int> area)
     {
-        auto inner = area.withTrimmedTop (34).reduced (4, 6);
-        const int w = inner.getWidth() / juce::jmax (1, (int) ks.size());
-        for (auto* k : ks)
-            k->slider.setBounds (inner.removeFromLeft (w).reduced (2, 0));
+        k->slider.setBounds (area.withSizeKeepingCentre (juce::jmin (area.getWidth(), 70), area.getHeight()));
     };
-    place (envArea,   { knobs[0].get(), knobs[1].get(), knobs[2].get(), knobs[3].get(), knobs[4].get() });
-    place (pitchArea, { knobs[5].get(), knobs[6].get(), knobs[7].get(), bendKnob });
-    {
-        auto inner = loopArea.withTrimmedTop (34).reduced (8, 6);
-        const int w = inner.getWidth() / 4;
-        auto left = inner.removeFromLeft (w);
-        modeBox.setBounds (left.withSizeKeepingCentre (left.getWidth() - 4, 28).translated (0, 4));
-        crossfadeKnob->slider.setBounds (inner.removeFromLeft (w).reduced (2, 0));
-        fadeInKnob->slider.setBounds (inner.removeFromLeft (w).reduced (2, 0));
-        fadeOutKnob->slider.setBounds (inner.reduced (2, 0));
-    }
-    place (outArea,   { knobs[12].get(), knobs[13].get() });
 
-    // Same knob size everywhere.
-    for (auto& k : knobs)
-        k->slider.setBounds (k->slider.getBounds().withSizeKeepingCentre (juce::jmin (k->slider.getWidth(), 66), k->slider.getHeight()));
+    // Top bar: display, then Pan / Vol / Bend range.
+    auto top = r.removeFromTop (66);
+    auto topKnobs = top.removeFromRight (240);
+    lcdArea = top.withTrimmedRight (12).withSizeKeepingCentre (top.getWidth() - 12, 48);
+    {
+        auto area = topKnobs.withTrimmedTop (13);
+        const int w = area.getWidth() / 3;
+        knobBox (knobById["pan"], area.removeFromLeft (w));
+        knobBox (knobById["level"], area.removeFromLeft (w));
+        knobBox (knobById["bend"], area);
+    }
+
+    // Page buttons, and the sample page's actions on the right.
+    r.removeFromTop (8);
+    auto tabs = r.removeFromTop (30);
+    for (auto& b : pageButtons)
+    {
+        b.setBounds (tabs.removeFromLeft (110));
+        tabs.removeFromLeft (4);
+    }
+    r.removeFromTop (10);
+
+    if (page == samplePage)
+    {
+        auto actions = tabs.withTrimmedLeft (16);
+        auto place = [&actions] (juce::Component& c, int w)
+        {
+            c.setBounds (actions.removeFromRight (w));
+            actions.removeFromRight (6);
+        };
+        place (toggles[1]->button, 100);   // Normalize
+        place (toggles[0]->button, 90);    // Reverse
+        place (smartLoopButton, 104);
+        place (loadButton, 130);
+
+        auto keys = r.removeFromBottom (72);
+        keysLabelArea = keys.removeFromLeft (120);
+        rootButton.setBounds (keysLabelArea.removeFromBottom (24).withTrimmedRight (10));
+        rootKeys.setBounds (keys);
+        r.removeFromBottom (10);
+
+        auto controls = r.removeFromBottom (122);
+        r.removeFromBottom (10);
+        waveform.setBounds (r);
+
+        const int unit = controls.getWidth() / 8;
+        auto play = controls.removeFromLeft (unit * 2).reduced (3, 0);
+        auto fades = controls.removeFromLeft (unit * 4).reduced (3, 0);
+        auto tune = controls.reduced (3, 0);
+        groups.push_back ({ play, "PLAY" });
+        groups.push_back ({ fades, "LOOP / FADES" });
+        groups.push_back ({ tune, "TUNE" });
+
+        auto inner = play.withTrimmedTop (36).reduced (10, 6);
+        captions.push_back ({ inner.removeFromTop (14), "PLAY MODE" });
+        modeBox.setBounds (inner.removeFromTop (28));
+
+        auto row = [&knobBox, this] (juce::Rectangle<int> area, std::vector<const char*> ids)
+        {
+            auto in = area.withTrimmedTop (32).reduced (4, 4);
+            const int w = in.getWidth() / (int) ids.size();
+            for (auto* id : ids)
+                knobBox (knobById[id], in.removeFromLeft (w));
+        };
+        row (fades, { "xfade", "fadein", "fadeout" });
+        row (tune, { "transpose", "fine" });
+    }
+    else if (page == envelopePage)
+    {
+        auto env = r.removeFromTop (150).withSizeKeepingCentre (juce::jmin (r.getWidth(), 620), 150);
+        groups.push_back ({ env, "AMP ENVELOPE" });
+        auto in = env.withTrimmedTop (34).reduced (8, 6);
+        const int w = in.getWidth() / 5;
+        for (auto* id : { "attack", "hold", "decay", "sustain", "release" })
+            knobBox (knobById[id], in.removeFromLeft (w));
+    }
+    else
+    {
+        auto rowArea = r.removeFromTop (170);
+        const int unit = rowArea.getWidth() / 10;
+        auto poly = rowArea.removeFromLeft (unit * 5).reduced (3, 0);
+        auto cut = rowArea.removeFromLeft (unit * 3).reduced (3, 0);
+        auto play = rowArea.reduced (3, 0);
+        groups.push_back ({ poly, "POLYPHONY / SLIDE" });
+        groups.push_back ({ cut, "CUT GROUP" });
+        groups.push_back ({ play, "PLAYING" });
+
+        auto in = poly.withTrimmedTop (26).reduced (10, 6);
+        voiceModeButtons->setBounds (in.removeFromTop (28).withWidth (juce::jmin (in.getWidth(), 300)));
+        in.removeFromTop (20);
+        const int w = in.getWidth() / 4;
+        knobBox (knobById["maxpoly"], in.removeFromLeft (w));
+        knobBox (knobById["slide"], in.removeFromLeft (w));
+        auto side = in.reduced (6, 0);
+        captions.push_back ({ side.removeFromTop (14), "SLIDE MODE" });
+        glideModeBox.setBounds (side.removeFromTop (26));
+        side.removeFromTop (10);
+        legatoToggle->button.setBounds (side.removeFromTop (26));
+
+        auto cutIn = cut.withTrimmedTop (36).reduced (10, 6);
+        knobBox (knobById["cutgroup"], cutIn.removeFromLeft (cutIn.getWidth() / 2));
+        toggles[3]->button.setBounds (cutIn.withSizeKeepingCentre (cutIn.getWidth() - 8, 28));
+
+        knobBox (knobById["velocity"], play.withTrimmedTop (36).reduced (10, 6));
+    }
+    repaint();
 }
 
 } // namespace patched

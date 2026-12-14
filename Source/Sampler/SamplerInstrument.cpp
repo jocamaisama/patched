@@ -65,7 +65,7 @@ SamplerInstrument::SamplerInstrument()
     juce::AudioProcessor::addParameter (velocityAmount = new PF (juce::ParameterID { "velocity", 1 }, "Velocity", juce::NormalisableRange<float> (0.0f, 1.0f), 0.8f,
                                     juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
                                     { return juce::String (juce::roundToInt (v * 100.0f)) + "%"; })));
-    juce::AudioProcessor::addParameter (level = new PF (juce::ParameterID { "level", 1 }, "Level", juce::NormalisableRange<float> (-48.0f, 12.0f, 0.1f), 0.0f,
+    juce::AudioProcessor::addParameter (level = new PF (juce::ParameterID { "level", 1 }, "Volume", juce::NormalisableRange<float> (-48.0f, 12.0f, 0.1f), 0.0f,
                                     juce::AudioParameterFloatAttributes().withLabel ("dB").withStringFromValueFunction ([] (float v, int)
                                     { return juce::String (v, 1); })));
 
@@ -76,6 +76,27 @@ SamplerInstrument::SamplerInstrument()
                   { return v < 10.0f ? juce::String (v, 1) : juce::String (juce::roundToInt (v)); });
     juce::AudioProcessor::addParameter (fadeInMs  = new PF (juce::ParameterID { "fadein", 1 },  "Fade in",  timeRange (2000.0f, 50.0f), 1.0f, msText));
     juce::AudioProcessor::addParameter (fadeOutMs = new PF (juce::ParameterID { "fadeout", 1 }, "Fade out", timeRange (2000.0f, 50.0f), 5.0f, msText));
+
+    juce::AudioProcessor::addParameter (pan = new PF (juce::ParameterID { "pan", 1 }, "Pan", juce::NormalisableRange<float> (-1.0f, 1.0f, 0.01f), 0.0f,
+                                    juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
+                                    {
+                                        const int pc = juce::roundToInt (std::abs (v) * 100.0f);
+                                        return pc == 0 ? juce::String ("C") : juce::String (pc) + (v < 0 ? " L" : " R");
+                                    })));
+    juce::AudioProcessor::addParameter (voiceMode = new juce::AudioParameterChoice (juce::ParameterID { "voicemode", 1 }, "Voice mode",
+                                    juce::StringArray { "Poly", "Mono", "Porta" }, 0));
+    juce::AudioProcessor::addParameter (maxPolyphony = new juce::AudioParameterInt (juce::ParameterID { "maxpoly", 1 }, "Max polyphony", 1, maxVoices, maxVoices));
+    juce::AudioProcessor::addParameter (slide = new PF (juce::ParameterID { "slide", 1 }, "Slide", timeRange (5.0f, 0.3f), 0.08f, secondsText()));
+    juce::AudioProcessor::addParameter (glideMode = new juce::AudioParameterChoice (juce::ParameterID { "glidemode", 1 }, "Slide mode",
+                                    juce::StringArray { "Fixed time", "Fixed rate" }, 0));
+    juce::AudioProcessor::addParameter (legatoOnly = new juce::AudioParameterBool (juce::ParameterID { "legato", 1 }, "Legato slide only", false));
+    juce::AudioProcessor::addParameter (cutGroup = new juce::AudioParameterInt (juce::ParameterID { "cutgroup", 1 }, "Cut group", 0, CutGroupBus::numGroups, 0,
+                                    juce::AudioParameterIntAttributes().withStringFromValueFunction ([] (int v, int)
+                                    { return v == 0 ? juce::String ("Off") : juce::String (v); })
+                                    .withValueFromStringFunction ([] (const juce::String& t) { return t.getIntValue(); })));
+    juce::AudioProcessor::addParameter (cutSelf = new juce::AudioParameterBool (juce::ParameterID { "cutself", 1 }, "Cut self", false));
+    juce::AudioProcessor::addParameter (reverse = new juce::AudioParameterBool (juce::ParameterID { "reverse", 1 }, "Reverse", false));
+    juce::AudioProcessor::addParameter (normalize = new juce::AudioParameterBool (juce::ParameterID { "normalize", 1 }, "Normalize", false));
 
     for (auto& p : shownPositions)
         p.store (-1.0f);
@@ -111,6 +132,7 @@ void SamplerInstrument::parameterGestureChanged (int index, bool starting)
 
 SamplerInstrument::~SamplerInstrument()
 {
+    cancelPendingUpdate();
     for (auto* p : getParameters())
         p->removeListener (this);
 }
@@ -213,6 +235,9 @@ void SamplerInstrument::setSample (juce::AudioBuffer<float> audio, double source
     sampleFile = source;
     sampleSourceRate = sourceRate;
     installSample (std::move (s));
+    appliedReverse = false;
+    if (reverse->get())
+        syncReverse();
 
     if (runAnalysis)
         analyse (false);
@@ -233,15 +258,52 @@ void SamplerInstrument::clearSample()
     ++changeCount;
 }
 
+void SamplerInstrument::parameterValueChanged (int index, float)
+{
+    if (getParameters()[index] == reverse)
+        triggerAsyncUpdate();
+}
+
+void SamplerInstrument::syncReverse()
+{
+    JUCE_ASSERT_MESSAGE_THREAD
+    cancelPendingUpdate();
+    if (sample == nullptr || reverse->get() == appliedReverse)
+        return;
+
+    auto flipped = std::make_unique<Sample>();
+    flipped->length = sample->length;
+    flipped->sourceRate = sample->sourceRate;
+    flipped->audio.makeCopyOf (sample->audio);
+    flipped->audio.reverse (0, flipped->length);   // the padding at the end stays silent
+
+    const int len = sample->length;
+    const int ts = trimStart.load(), te = trimEnd.load(), ls = loopStart.load(), le = loopEnd.load();
+    installSample (std::move (flipped));
+    setTrim (len - te, len - ts);
+    setLoop (len - le, len - ls);
+    appliedReverse = reverse->get();
+    overviewPeaks = analysis::overview (sample->audio, 1200);
+    ++changeCount;
+}
+
 void SamplerInstrument::installSample (std::unique_ptr<Sample> s)
 {
     JUCE_ASSERT_MESSAGE_THREAD
     const int len = s != nullptr ? s->length : 0;
+    float peak = 0.0f;
+    if (s != nullptr)
+        for (int c = 0; c < s->audio.getNumChannels(); ++c)
+            peak = juce::jmax (peak, s->audio.getMagnitude (c, 0, s->length));
+    normalizeGain.store (peak > 1.0e-6f ? juce::jmin (1.0f / peak, 1000.0f) : 1.0f);
     {
         const juce::SpinLock::ScopedLockType lock (sampleLock);
         std::swap (sample, s);
         for (auto& v : voices)
+        {
             v.note = -1;
+            v.dying = false;
+        }
         sampleLength.store (len);
         loopStart.store (0);
         loopEnd.store (len);
@@ -372,30 +434,218 @@ int SamplerInstrument::getPlayPositions (float* positions, int max) const noexce
 }
 
 //==============================================================================
-void SamplerInstrument::startVoice (int note, float velocity) noexcept
+double SamplerInstrument::semisFor (int note) const noexcept
 {
+    return note - rootNote->get() + transpose->get() + fineTune->get() / 100.0;
+}
+
+void SamplerInstrument::updateRatio (Voice& v) const noexcept
+{
+    v.ratio = std::exp2 (v.semis / 12.0) * sample->sourceRate / hostRate;
+}
+
+void SamplerInstrument::setGlideTarget (Voice& v, double target) noexcept
+{
+    v.targetSemis = target;
+    const double seconds = slide->get();
+    const double distance = std::abs (target - v.semis);
+    if (seconds < 0.0005 || distance < 1.0e-6)
+    {
+        v.semis = target;
+        v.glideStep = 0.0;
+    }
+    else if (glideMode->getIndex() == (int) GlideMode::fixedRate)
+    {
+        v.glideStep = 12.0 / (seconds * hostRate);   // Slide is the time to move one octave
+    }
+    else
+    {
+        v.glideStep = distance / (seconds * hostRate);
+    }
+    updateRatio (v);
+}
+
+SamplerInstrument::Voice* SamplerInstrument::newestSoundingVoice() noexcept
+{
+    Voice* newest = nullptr;
+    for (auto& v : voices)
+        if (v.isSounding() && (newest == nullptr || v.age > newest->age))
+            newest = &v;
+    return newest;
+}
+
+void SamplerInstrument::killVoice (Voice& v) noexcept
+{
+    if (v.isActive())
+        v.dying = true;
+}
+
+void SamplerInstrument::chokeAll() noexcept
+{
+    for (auto& v : voices)
+        killVoice (v);
+}
+
+void SamplerInstrument::pushHeld (int note) noexcept
+{
+    removeHeld (note);
+    if (numHeld == (int) heldNotes.size())
+    {
+        std::move (heldNotes.begin() + 1, heldNotes.end(), heldNotes.begin());
+        --numHeld;
+    }
+    heldNotes[(size_t) numHeld++] = note;
+}
+
+void SamplerInstrument::removeHeld (int note) noexcept
+{
+    for (int i = 0; i < numHeld; ++i)
+        if (heldNotes[(size_t) i] == note)
+        {
+            std::move (heldNotes.begin() + i + 1, heldNotes.begin() + numHeld, heldNotes.begin() + i);
+            --numHeld;
+            return;
+        }
+}
+
+void SamplerInstrument::checkCutGroup() noexcept
+{
+    const int group = cutGroup->get();
+    if (group != seenCutGroup)
+    {
+        seenCutGroup = group;
+        seenCutGeneration = cutBus != nullptr ? cutBus->generation[(size_t) group].load() : 0;
+        return;
+    }
+    if (group == 0 || cutBus == nullptr)
+        return;
+
+    const auto gen = cutBus->generation[(size_t) group].load (std::memory_order_acquire);
+    if (gen != seenCutGeneration)
+    {
+        seenCutGeneration = gen;
+        if (cutBus->lastSource[(size_t) group].load (std::memory_order_relaxed) != this)
+            chokeAll();
+    }
+}
+
+SamplerInstrument::Voice& SamplerInstrument::startVoice (int note, float velocity, double fromSemis, bool glide) noexcept
+{
+    // Keep within Max polyphony: the oldest notes fade out quickly to make room.
+    const int limit = voiceMode->getIndex() == (int) VoiceMode::mono ? 1 : maxPolyphony->get();
+    for (;;)
+    {
+        int sounding = 0;
+        Voice* oldest = nullptr;
+        for (auto& v : voices)
+            if (v.isSounding())
+            {
+                ++sounding;
+                if (oldest == nullptr || v.age < oldest->age)
+                    oldest = &v;
+            }
+        if (sounding < limit || oldest == nullptr)
+            break;
+        killVoice (*oldest);
+    }
+
     Voice* target = nullptr;
     for (auto& v : voices)
         if (! v.isActive()) { target = &v; break; }
 
-    if (target == nullptr)   // steal the oldest
+    if (target == nullptr)   // all busy (some fading): take the quietest-to-lose, the oldest
         for (auto& v : voices)
-            if (target == nullptr || v.age < target->age)
+            if (target == nullptr || (v.dying && ! target->dying) || (v.dying == target->dying && v.age < target->age))
                 target = &v;
 
-    const double semis = note - rootNote->get() + transpose->get() + fineTune->get() / 100.0;
     const float amount = velocityAmount->get();
+    const double semis = semisFor (note);
 
     auto& v = *target;
     v.note = note;
     v.position = (double) trimStart.load (std::memory_order_relaxed);
-    v.increment = std::pow (2.0, semis / 12.0) * sample->sourceRate / hostRate;
+    v.semis = glide ? fromSemis : semis;
+    v.glideStep = 0.0;
+    setGlideTarget (v, semis);
     v.gain = 1.0f - amount * (1.0f - std::pow (velocity, 1.5f));
+    v.killGain = 1.0f;
+    v.dying = false;
     v.held = true;
-    v.looping = false;
     v.age = ++voiceCounter;
     v.envelope.reset();
     v.envelope.noteOn();
+    return v;
+}
+
+void SamplerInstrument::noteOn (int note, float velocity) noexcept
+{
+    const bool otherKeysHeld = numHeld > 0;
+    pushHeld (note);
+    sustainedNotes[(size_t) note] = false;
+
+    // Cut groups: tell the other racks in this group, and stop our own notes if asked.
+    if (const int group = cutGroup->get(); group > 0 && cutBus != nullptr)
+    {
+        checkCutGroup();
+        cutBus->lastSource[(size_t) group].store (this, std::memory_order_relaxed);
+        seenCutGeneration = cutBus->generation[(size_t) group].fetch_add (1, std::memory_order_acq_rel) + 1;
+    }
+    if (cutSelf->get())
+        chokeAll();
+
+    const auto vm = (VoiceMode) voiceMode->getIndex();
+    const bool glideAllowed = hasLastNote && (otherKeysHeld || ! legatoOnly->get());
+    const double from = lastSemis;
+
+    if (vm == VoiceMode::mono)
+    {
+        if (auto* v = newestSoundingVoice(); v != nullptr && otherKeysHeld)
+        {
+            // Legato: keep playing the same voice and slide to the new pitch.
+            v->note = note;
+            v->held = true;
+            setGlideTarget (*v, semisFor (note));
+            lastSemis = v->targetSemis;
+            return;
+        }
+
+        const auto* previous = newestSoundingVoice();
+        const double startFrom = previous != nullptr ? previous->semis : from;
+        startVoice (note, velocity, startFrom, glideAllowed);
+    }
+    else if (vm == VoiceMode::porta)
+    {
+        const auto* previous = newestSoundingVoice();
+        const double startFrom = previous != nullptr ? previous->semis : from;
+        startVoice (note, velocity, startFrom, glideAllowed);
+    }
+    else
+    {
+        startVoice (note, velocity, 0.0, false);
+    }
+
+    lastSemis = semisFor (note);
+    hasLastNote = true;
+}
+
+void SamplerInstrument::noteOff (int note) noexcept
+{
+    removeHeld (note);
+
+    if (voiceMode->getIndex() == (int) VoiceMode::mono && numHeld > 0)
+    {
+        // Mono: letting go of the newest key slides back to the key still held.
+        if (auto* v = newestSoundingVoice(); v != nullptr && v->note == note)
+        {
+            const int back = heldNotes[(size_t) numHeld - 1];
+            v->note = back;
+            setGlideTarget (*v, semisFor (back));
+            lastSemis = v->targetSemis;
+            return;
+        }
+    }
+
+    stopNote (note);
 }
 
 void SamplerInstrument::stopNote (int note) noexcept
@@ -410,7 +660,7 @@ void SamplerInstrument::stopNote (int note) noexcept
     }
 
     for (auto& v : voices)
-        if (v.note == note && v.held)
+        if (v.note == note && v.held && ! v.dying)
         {
             v.held = false;
             v.envelope.noteOff();
@@ -425,12 +675,15 @@ void SamplerInstrument::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     if (! lock.isLocked() || sample == nullptr || sample->length == 0)
     {
         for (auto& p : shownPositions) p.store (-1.0f, std::memory_order_relaxed);
+        soundingVoices.store (0, std::memory_order_relaxed);
         return;
     }
 
     Ahdsr::Parameters env { attack->get(), hold->get(), decay->get(), sustain->get(), release->get() };
     for (auto& v : voices)
         v.envelope.setParameters (env);
+
+    checkCutGroup();
 
     int position = 0;
     for (const auto metadata : midi)
@@ -441,9 +694,9 @@ void SamplerInstrument::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         position = at;
 
         if (m.isNoteOn())
-            startVoice (m.getNoteNumber(), m.getFloatVelocity());
+            noteOn (m.getNoteNumber(), m.getFloatVelocity());
         else if (m.isNoteOff())
-            stopNote (m.getNoteNumber());
+            noteOff (m.getNoteNumber());
         else if (m.isPitchWheel())
         {
             const double bend = (m.getPitchWheelValue() - 8192) / 8192.0;
@@ -460,6 +713,7 @@ void SamplerInstrument::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         }
         else if (m.isAllNotesOff() || m.isAllSoundOff())
         {
+            numHeld = 0;
             for (auto& v : voices)
                 if (m.isAllSoundOff()) v.note = -1;
                 else if (v.isActive()) { v.held = false; v.envelope.noteOff(); }
@@ -467,15 +721,32 @@ void SamplerInstrument::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     }
     renderVoices (buffer, position, buffer.getNumSamples() - position);
 
-    buffer.applyGain (juce::Decibels::decibelsToGain (level->get()));
+    // Volume and pan (balance: the far side turns down, the near side stays at full level).
+    const float gain = juce::Decibels::decibelsToGain (level->get());
+    const float p = pan->get();
+    if (buffer.getNumChannels() > 1)
+    {
+        buffer.applyGain (0, 0, buffer.getNumSamples(), gain * juce::jmin (1.0f, 1.0f - p));
+        buffer.applyGain (1, 0, buffer.getNumSamples(), gain * juce::jmin (1.0f, 1.0f + p));
+    }
+    else
+    {
+        buffer.applyGain (gain);
+    }
 
     // Publish play positions for the waveform view.
     size_t shown = 0;
+    int sounding = 0;
     for (auto& v : voices)
+    {
+        if (v.isSounding())
+            ++sounding;
         if (v.isActive() && shown < shownPositions.size())
             shownPositions[shown++].store ((float) (v.position / sample->length), std::memory_order_relaxed);
+    }
     for (; shown < shownPositions.size(); ++shown)
         shownPositions[shown].store (-1.0f, std::memory_order_relaxed);
+    soundingVoices.store (sounding, std::memory_order_relaxed);
 }
 
 void SamplerInstrument::renderVoices (juce::AudioBuffer<float>& out, int start, int num) noexcept
@@ -501,6 +772,8 @@ void SamplerInstrument::renderVoices (juce::AudioBuffer<float>& out, int start, 
                                               (double) ls, loopLength * 0.5)
                                 : 0.0;
     const double xfStart = le - xf;
+    const float norm = normalize->get() ? normalizeGain.load (std::memory_order_relaxed) : 1.0f;
+    const float killStep = (float) (1.0 / juce::jmax (1.0, hostRate * 0.004));   // 4 ms fade when choked
 
     float* outL = out.getWritePointer (0);
     float* outR = out.getNumChannels() > 1 ? out.getWritePointer (1) : nullptr;
@@ -523,6 +796,20 @@ void SamplerInstrument::renderVoices (juce::AudioBuffer<float>& out, int start, 
                 break;
             }
 
+            if (v.glideStep > 0.0)
+            {
+                if (std::abs (v.targetSemis - v.semis) <= v.glideStep)
+                {
+                    v.semis = v.targetSemis;
+                    v.glideStep = 0.0;
+                }
+                else
+                {
+                    v.semis += v.targetSemis > v.semis ? v.glideStep : -v.glideStep;
+                }
+                updateRatio (v);
+            }
+
             const int idx = (int) v.position;
             const float frac = (float) (v.position - idx);
             float l = hermite (srcL, idx, frac);
@@ -531,26 +818,37 @@ void SamplerInstrument::renderVoices (juce::AudioBuffer<float>& out, int start, 
             if (loopValid && xf > 0.0 && v.position >= xfStart)
             {
                 const float t = (float) ((v.position - xfStart) / xf);
-                const float fadeOut = std::cos (t * juce::MathConstants<float>::halfPi);
-                const float fadeIn  = std::sin (t * juce::MathConstants<float>::halfPi);
+                const float fadeOutGain = std::cos (t * juce::MathConstants<float>::halfPi);
+                const float fadeInGain  = std::sin (t * juce::MathConstants<float>::halfPi);
                 const double back = v.position - loopLength;
                 const int bi = juce::jmax (0, (int) back);
                 const float bf = (float) (back - bi);
-                l = l * fadeOut + hermite (srcL, bi, bf) * fadeIn;
-                r = r * fadeOut + hermite (srcR, bi, bf) * fadeIn;
+                l = l * fadeOutGain + hermite (srcL, bi, bf) * fadeInGain;
+                r = r * fadeOutGain + hermite (srcR, bi, bf) * fadeInGain;
             }
 
-            float g = v.envelope.getNextSample() * v.gain;
+            float g = v.envelope.getNextSample() * v.gain * norm;
             // Short fades at the start and end points stop clicks when trimming mid-waveform.
             if (fadeIn > 0.0 && v.position - ts < fadeIn)
                 g *= (float) juce::jmax (0.0, (v.position - ts) / fadeIn);
             if (fadeOut > 0.0 && ! loopValid && te - v.position < fadeOut)
                 g *= (float) juce::jmax (0.0, (te - v.position) / fadeOut);
+            if (v.dying)
+            {
+                v.killGain -= killStep;
+                if (v.killGain <= 0.0f)
+                {
+                    v.note = -1;
+                    v.dying = false;
+                    break;
+                }
+                g *= v.killGain;
+            }
             outL[i] += l * g;
             if (outR != nullptr)
                 outR[i] += r * g;
 
-            v.position += v.increment * bendRatio;
+            v.position += v.ratio * bendRatio;
 
             if (! v.envelope.isActive())
             {
@@ -621,6 +919,7 @@ void SamplerInstrument::setStateInformation (const void* data, int size)
             if (xml->hasAttribute (withId->getParameterID()))
                 p->setValueNotifyingHost ((float) xml->getDoubleAttribute (withId->getParameterID()));
 
+    syncReverse();
     if (hasSample())
     {
         setTrim (xml->getIntAttribute ("trimStart", 0), xml->getIntAttribute ("trimEnd", getSampleLength()));

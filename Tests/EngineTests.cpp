@@ -571,6 +571,142 @@ public:
             expect (out.getRMSLevel (0, (int) (sr * 0.32), (int) (sr * 0.2)) < 1.0e-4f, "silent after the end point");
         }
 
+        // Renders a list of timed MIDI messages through one or more samplers (summed).
+        auto renderEvents = [&] (std::vector<patched::SamplerInstrument*> samplers,
+                                std::vector<std::vector<std::pair<int, juce::MidiMessage>>> events, int length)
+        {
+            juce::AudioBuffer<float> out (2, length);
+            out.clear();
+            for (int pos = 0; pos < length; pos += block)
+            {
+                const int n = juce::jmin (block, length - pos);
+                for (size_t k = 0; k < samplers.size(); ++k)
+                {
+                    juce::MidiBuffer midi;
+                    for (auto& [at, m] : events[k])
+                        if (at >= pos && at < pos + n)
+                            midi.addEvent (m, at - pos);
+                    juce::AudioBuffer<float> chunk (2, n);
+                    samplers[k]->processBlock (chunk, midi);
+                    for (int c = 0; c < 2; ++c)
+                        out.addFrom (c, pos, chunk, c, 0, n);
+                }
+            }
+            return out;
+        };
+        auto on  = [] (int n) { return juce::MidiMessage::noteOn (1, n, 1.0f); };
+        auto off = [] (int n) { return juce::MidiMessage::noteOff (1, n); };
+
+        beginTest ("Mono slides between held notes without restarting");
+        {
+            SamplerInstrument s;
+            s.prepareToPlay (sr, block);
+            s.setSample (tone (220.0, sr, 2.0, false), sr, "Mono A3", {}, false);
+            *s.rootNote = 57;
+            *s.mode = (int) SamplerInstrument::Mode::gate;
+            *s.attack = 0.0f;
+            *s.release = 0.0f;
+            *s.voiceMode = (int) SamplerInstrument::VoiceMode::mono;
+            *s.slide = 0.1f;
+
+            const int t1 = (int) (sr * 0.3);
+            auto out = renderEvents ({ &s }, { { { 0, on (57) }, { t1, on (69) }, { (int) (sr * 0.8), off (69) }, { (int) (sr * 0.8), off (57) } } },
+                                     (int) sr);
+            expectEquals (s.getNumSoundingVoices(), 0);
+            // Before: 220 Hz. Well after the 0.1 s slide: 440 Hz, from one voice.
+            expectWithinAbsoluteError (countRisingCrossings (out, (int) (sr * 0.1), (int) (sr * 0.2)), 22, 1);
+            expectWithinAbsoluteError (countRisingCrossings (out, (int) (sr * 0.5), (int) (sr * 0.6)), 44, 1);
+            // Mid-slide the pitch is in between.
+            const int mid = countRisingCrossings (out, t1 + (int) (sr * 0.03), t1 + (int) (sr * 0.07));
+            expect (mid > 9 && mid < 17, "pitch is between the notes during the slide: " + juce::String (mid));
+        }
+
+        beginTest ("Mono with legato only: a detached note does not slide");
+        {
+            SamplerInstrument s;
+            s.prepareToPlay (sr, block);
+            s.setSample (tone (220.0, sr, 2.0, false), sr, "Mono A3", {}, false);
+            *s.rootNote = 57;
+            *s.mode = (int) SamplerInstrument::Mode::gate;
+            *s.attack = 0.0f;
+            *s.release = 0.0f;
+            *s.voiceMode = (int) SamplerInstrument::VoiceMode::mono;
+            *s.legatoOnly = true;
+            *s.slide = 0.5f;
+            const int t1 = (int) (sr * 0.3);
+            auto out = renderEvents ({ &s }, { { { 0, on (57) }, { t1 - 100, off (57) }, { t1, on (69) } } }, (int) (sr * 0.5));
+            expectWithinAbsoluteError (countRisingCrossings (out, t1 + 200, t1 + 200 + (int) (sr * 0.1)), 44, 1);
+        }
+
+        beginTest ("Max polyphony limits sounding notes");
+        {
+            SamplerInstrument s;
+            s.prepareToPlay (sr, block);
+            s.setSample (tone (220.0, sr, 2.0, false), sr, "Poly", {}, false);
+            *s.maxPolyphony = 2;
+            renderEvents ({ &s }, { { { 0, on (60) }, { 100, on (62) }, { 200, on (64) }, { 300, on (65) } } }, block * 4);
+            expectEquals (s.getNumSoundingVoices(), 2);
+        }
+
+        beginTest ("Cut groups choke the other rack; cut self chokes its own notes");
+        {
+            auto bus = std::make_shared<CutGroupBus>();
+            SamplerInstrument open, closed;
+            for (auto* x : { &open, &closed })
+            {
+                x->setCutGroupBus (bus);
+                x->prepareToPlay (sr, block);
+                x->setSample (tone (220.0, sr, 2.0, false), sr, "Hat", {}, false);
+                *x->cutGroup = 1;
+            }
+            const int t1 = (int) (sr * 0.2);
+            auto out = renderEvents ({ &open, &closed }, { { { 0, on (60) } }, { { t1, on (60) } } }, (int) (sr * 0.4));
+            expectEquals (open.getNumSoundingVoices(), 0);
+            expectEquals (closed.getNumSoundingVoices(), 1);
+
+            *open.cutGroup = 0;
+            *open.cutSelf = true;
+            renderEvents ({ &open }, { { { 0, on (60) }, { 100, on (64) } } }, block * 3);
+            expectEquals (open.getNumSoundingVoices(), 1);
+        }
+
+        beginTest ("Reverse flips the audio and mirrors start/end; normalize lifts the level");
+        {
+            SamplerInstrument s;
+            s.prepareToPlay (sr, block);
+            juce::AudioBuffer<float> ramp (1, 1000);
+            for (int i = 0; i < 1000; ++i)
+                ramp.setSample (0, i, i / 4000.0f);   // peak 0.25
+            s.setSample (ramp, sr, "Ramp", {}, false);
+            s.setTrim (100, 800);
+            *s.reverse = true;
+            s.syncReverse();
+            expectEquals (s.getTrimStart(), 200);
+            expectEquals (s.getTrimEnd(), 900);
+
+            *s.rootNote = 60;
+            *s.attack = 0.0f;
+            *s.fadeInMs = 0.0f;
+            s.setTrim (0, 1000);
+            auto out = renderEvents ({ &s }, { { { 0, on (60) } } }, block * 3);   // plays to the end
+            expect (out.getSample (0, 2) > out.getSample (0, 500), "reversed: loud first");
+            const float before = out.getSample (0, 2);
+            *s.normalize = true;
+            auto louder = renderEvents ({ &s }, { { { 0, on (60) } } }, block);
+            expectWithinAbsoluteError (louder.getSample (0, 2) / before, 4.0f, 0.1f);
+        }
+
+        beginTest ("Pan turns the far side down");
+        {
+            SamplerInstrument s;
+            s.prepareToPlay (sr, block);
+            s.setSample (tone (220.0, sr, 1.0, false), sr, "Pan", {}, false);
+            *s.pan = -1.0f;
+            auto out = renderEvents ({ &s }, { { { 0, on (60) } } }, block * 4);
+            expect (out.getRMSLevel (0, 0, block * 4) > 0.1f);
+            expect (out.getRMSLevel (1, 0, block * 4) < 1.0e-6f);
+        }
+
         beginTest ("State round trip keeps settings and loop");
         {
             const auto file = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("patched-sample", ".wav");

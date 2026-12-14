@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "Sampler/SamplerInstrument.h"
+#include "Hosting/PluginStateFiles.h"
 #include "Parameters.h"
 #include "State/RackState.h"
 #include "UI/PluginEditor.h"
@@ -1069,6 +1070,47 @@ void PatchedProcessor::performSlotChange (int slot, const juce::String& name, st
                       applySlotSnapshot (slot, before.get());
                   },
                   [this, slot, after] { applySlotSnapshot (slot, after->get()); });
+}
+
+bool PatchedProcessor::loadStateFileIntoSlot (int slot, const juce::File& file, juce::String& message)
+{
+    auto* plugin = engine.getSlot (slot).getPlugin();
+    if (plugin == nullptr || getSampler (slot) != nullptr)
+    {
+        message = plugin == nullptr ? "Load a plugin into this rack first, then drop its preset file on it."
+                                    : "Sampler racks take audio files, not plugin presets.";
+        return false;
+    }
+
+    const auto parsed = pluginstate::parse (file);
+    if (! pluginstate::apply (*plugin, parsed, message, true))
+        return false;
+
+    bool ok = false;
+    beginUndoStep();
+    performSlotChange (slot, "Load " + file.getFileName(), [&] { ok = pluginstate::apply (*plugin, parsed, message); });
+    return ok;
+}
+
+bool PatchedProcessor::loadStateFileIntoInsert (int chainId, int position, const juce::File& file, juce::String& message)
+{
+    auto* chain = getChain (chainId);
+    auto* plugin = chain != nullptr ? chain->getInsert (position).getPlugin() : nullptr;
+    if (plugin == nullptr)
+    {
+        message = "Load an effect into this slot first, then drop its preset file on it.";
+        return false;
+    }
+
+    const auto parsed = pluginstate::parse (file);
+    if (! pluginstate::apply (*plugin, parsed, message, true))
+        return false;
+
+    beginUndoStep();
+    auto before = snapshotChain (chainId);
+    const bool ok = pluginstate::apply (*plugin, parsed, message);
+    recordChainChange (chainId, "Load " + file.getFileName(), std::move (before));
+    return ok;
 }
 
 void PatchedProcessor::recordSamplerEdit (int slot, const juce::String& name, std::unique_ptr<juce::XmlElement> beforeXml)

@@ -7,6 +7,7 @@
 #include "State/PresetLibrary.h"
 #include "Sampler/SamplerInstrument.h"
 #include "Parameters.h"
+#include "Hosting/PluginStateFiles.h"
 
 using namespace patched;
 
@@ -410,9 +411,33 @@ public:
             beginTest ("Remove");
             expect (again.remove ("Big Piano.patched"));
             expect (again.find ("Big Piano.patched") == nullptr);
+
+            beginTest ("Deleting a folder can be undone, tags and favourites included");
+            expectEquals (again.countPresetsIn ("Strings"), 1);
+            const auto token = again.moveToRecentlyDeleted ("Strings", true);
+            expect (token.isNotEmpty());
+            expect (again.find ("Strings/Silk Strings.patched") == nullptr);
+            expect (! again.getFolders().contains ("Strings"));
+            expect (again.restoreDeleted (token));
+            const auto* back = again.find ("Strings/Silk Strings.patched");
+            expect (back != nullptr && back->favourite && back->tags.contains ("warm"));
+
+            beginTest ("Recently deleted entries are purged to the trash later");
+            const auto t2 = again.moveToRecentlyDeleted ("Strings/Silk Strings.patched", false);
+            expect (t2.isNotEmpty());
+            expectEquals (again.purgeRecentlyDeleted (juce::RelativeTime::hours (1)), 0);   // too new
+            expectEquals (again.purgeRecentlyDeleted (juce::RelativeTime()), 1);
+            expect (! again.restoreDeleted (t2));
+
+            beginTest ("The ask-before-deleting setting persists");
+            expect (again.shouldConfirmDeletes());
+            again.setConfirmDeletes (false);
+            expect (! patched::PresetLibrary (dir).shouldConfirmDeletes());
+            expect (! again.getFolders().contains ("Samples"));
         }
 
         dir.deleteRecursively();
+        patched::PresetLibrary (dir).getRecentlyDeletedFolder().deleteRecursively();
     }
 };
 
@@ -860,3 +885,117 @@ static SamplerTests samplerTests;
 static PresetSampleTests presetSampleTests;
 static RackRoutingTests rackRoutingTests;
 static RackStateTests rackStateTests;
+
+//==============================================================================
+class PluginStateFileTests : public juce::UnitTest
+{
+public:
+    PluginStateFileTests() : juce::UnitTest ("Plugin preset files", "PATCHED") {}
+
+    static void le32 (juce::MemoryOutputStream& o, juce::uint32 v)  { o.writeInt ((int) v); }
+    static void le64 (juce::MemoryOutputStream& o, juce::uint64 v)  { o.writeInt64 ((juce::int64) v); }
+    static void be32 (juce::MemoryOutputStream& o, juce::uint32 v)  { o.writeIntBigEndian ((int) v); }
+
+    void runTest() override
+    {
+        using namespace patched::pluginstate;
+
+        beginTest (".vstpreset: class ID, component and controller state");
+        {
+            juce::MemoryOutputStream o;
+            o.write ("VST3", 4);
+            le32 (o, 1);
+            o.write ("0123456789ABCDEF0123456789ABCDEF", 32);
+            le64 (o, 48 + 5 + 4);   // the chunk list follows the data
+            o.write ("hello", 5);
+            o.write ("ctrl", 4);
+            o.write ("List", 4);
+            le32 (o, 2);
+            o.write ("Comp", 4); le64 (o, 48); le64 (o, 5);
+            o.write ("Cont", 4); le64 (o, 53); le64 (o, 4);
+            const auto parsed = parseVstPreset (o.getMemoryBlock());
+            expect (parsed.ok(), parsed.error);
+            expectEquals (parsed.vst3ClassId, juce::String ("0123456789ABCDEF0123456789ABCDEF"));
+            expectEquals (parsed.component.toString(), juce::String ("hello"));
+            expectEquals (parsed.controller.toString(), juce::String ("ctrl"));
+
+            // The class ID hash matches the raw-bytes form in plain order.
+            juce::MemoryBlock guid;
+            for (int i = 0; i < 16; ++i)
+            {
+                const auto b = (juce::uint8) juce::String ("0123456789ABCDEF0123456789ABCDEF").substring (i * 2, i * 2 + 2).getHexValue32();
+                guid.append (&b, 1);
+            }
+            expectEquals (uniqueIdsForGuid (guid)[1], uniqueIdForClassId (parsed.vst3ClassId));
+        }
+
+        beginTest (".fxp: opaque chunk and parameter lists");
+        {
+            auto header = [] (juce::MemoryOutputStream& o, const char* magic, int numParams)
+            {
+                o.write ("CcnK", 4); be32 (o, 0); o.write (magic, 4); be32 (o, 1); o.write ("Abcd", 4); be32 (o, 1); be32 (o, (juce::uint32) numParams);
+                char name[28] = "My Patch";
+                o.write (name, 28);
+            };
+            juce::MemoryOutputStream chunk;
+            header (chunk, "FPCh", 0);
+            be32 (chunk, 3);
+            chunk.write ("abc", 3);
+            const auto a = parseFxp (chunk.getMemoryBlock());
+            expect (a.ok(), a.error);
+            expectEquals (a.component.toString(), juce::String ("abc"));
+
+            juce::MemoryOutputStream params;
+            header (params, "FxCk", 2);
+            for (float f : { 0.25f, 0.75f })
+            {
+                juce::uint32 bits;
+                std::memcpy (&bits, &f, 4);
+                be32 (params, bits);
+            }
+            const auto b = parseFxp (params.getMemoryBlock());
+            expect (b.ok(), b.error);
+            expect (b.parameters == std::vector<float> { 0.25f, 0.75f });
+
+            // Parameter lists load into any plugin; chunks need a VST3.
+            patched::SamplerInstrument s;
+            juce::String message;
+            expect (apply (s, b, message), message);
+            expectWithinAbsoluteError (s.getParameters()[0]->getValue(), 0.25f, 1.0e-6f);
+            expect (! apply (s, a, message));
+        }
+
+        beginTest (".fst: finds the wrapped plugin's name and state");
+        {
+            juce::MemoryOutputStream data;
+            le32 (data, 10);
+            le32 (data, 54); le64 (data, 8); data.write ("Keyscape", 8);
+            le32 (data, 53); le64 (data, 5); data.write ("STATE", 5);
+
+            juce::MemoryOutputStream events;
+            events.writeByte (65); events.writeShort (1);          // a 2-byte event to skip
+            events.writeByte ((char) 213);
+            const auto size = (int) data.getDataSize();
+            events.writeByte ((char) ((size & 0x7f) | (size > 127 ? 0x80 : 0)));
+            if (size > 127) events.writeByte ((char) (size >> 7));
+            events.write (data.getData(), data.getDataSize());
+
+            juce::MemoryOutputStream file;
+            file.write ("FLhd", 4); le32 (file, 6); file.writeShort (0); file.writeShort (1); file.writeShort (96);
+            file.write ("FLdt", 4); le32 (file, (juce::uint32) events.getDataSize());
+            file.write (events.getData(), events.getDataSize());
+
+            const auto parsed = parseFst (file.getMemoryBlock());
+            expect (parsed.ok(), parsed.error);
+            expectEquals (parsed.pluginName, juce::String ("Keyscape"));
+            expectEquals (parsed.component.toString(), juce::String ("STATE"));
+
+            patched::SamplerInstrument s;   // not Keyscape: refused before anything changes
+            juce::String message;
+            expect (! apply (s, parsed, message));
+            expect (message.contains ("Keyscape"), message);
+        }
+    }
+};
+
+static PluginStateFileTests pluginStateFileTests;

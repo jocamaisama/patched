@@ -105,11 +105,17 @@ public:
     // Undo / redo (message thread). Knob moves are recorded from their drag gestures,
     // plugin/sample/effect/LFO changes from snapshots of just what changed.
     juce::UndoManager& getUndoManager() noexcept   { return undoManager; }
+    /** Records a step that has already happened; undoFn/redoFn reverse and repeat it. */
+    void recordAction (const juce::String& name, std::function<void()> undoFn, std::function<void()> redoFn);
     void beginUndoStep (const juce::String& name = {})   { undoManager.beginNewTransaction (name); }
     bool undo();
     bool redo();
     /** Runs `change` on a slot's instrument and records it as one undo step. */
     void performSlotChange (int slot, const juce::String& name, std::function<void()> change);
+
+    /** Loads a .vstpreset / .fxp / .fst into a rack's plugin or an insert's effect (with undo). */
+    bool loadStateFileIntoSlot (int slot, const juce::File&, juce::String& message);
+    bool loadStateFileIntoInsert (int chainId, int position, const juce::File&, juce::String& message);
     /** Records a sampler edit that already happened (state before it given). */
     void recordSamplerEdit (int slot, const juce::String& name, std::unique_ptr<juce::XmlElement> before);
     std::unique_ptr<juce::XmlElement> snapshotSlot (int slot);
@@ -176,7 +182,6 @@ private:
     std::map<juce::AudioProcessorParameter*, float> gestureStartValues;
     void parameterValueChanged (int, float) override {}
     void parameterGestureChanged (int parameterIndex, bool starting) override;
-    void recordAction (const juce::String& name, std::function<void()> undoFn, std::function<void()> redoFn);
     void applySlotSnapshot (int slot, const juce::XmlElement* xml);
     std::unique_ptr<juce::XmlElement> snapshotChain (int chainId);
     void applyChainSnapshot (int chainId, const juce::XmlElement* xml);

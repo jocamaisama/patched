@@ -34,6 +34,7 @@ set(PATCHED_ENGINE_SOURCES
     Source/Engine/Modulation.cpp
     Source/Engine/RackEngine.cpp
     Source/Hosting/PluginHost.cpp
+    Source/Hosting/PluginStateFiles.cpp
     Source/State/RackState.cpp
     Source/State/PresetLibrary.cpp
     Source/Sampler/SampleAnalysis.cpp

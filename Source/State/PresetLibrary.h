@@ -64,6 +64,25 @@ public:
     /** Moves the file to the system trash when possible, so it can be recovered. */
     bool remove (const juce::String& path);
 
+    //==============================================================================
+    // Deleting with undo: a deleted preset or folder is first moved aside to a
+    // "recently deleted" folder next to the library, so undo can put it back.
+    // purgeRecentlyDeleted() later moves old entries on to the system trash.
+
+    /** Moves a preset (or, with isFolder, a whole folder) aside; returns a token for restore(), or empty on failure. */
+    juce::String moveToRecentlyDeleted (const juce::String& relativePath, bool isFolder);
+    /** Puts a moved-aside preset or folder back where it was. */
+    bool restoreDeleted (const juce::String& token);
+    /** Sends entries older than `age` to the system trash. Returns how many went. */
+    int purgeRecentlyDeleted (juce::RelativeTime age);
+    juce::File getRecentlyDeletedFolder() const;
+    /** Number of presets inside a folder (including its subfolders). */
+    int countPresetsIn (const juce::String& folder) const;
+
+    /** "Are you sure?" before deleting (people can turn it off with "Don't ask again"). Saved with the library. */
+    bool shouldConfirmDeletes() const noexcept               { return confirmDeletes; }
+    void setConfirmDeletes (bool);
+
     /** Copies an outside .patched file into a folder of the library; returns its new path. */
     juce::String importFile (const juce::File&, const juce::String& folder);
 
@@ -94,6 +113,7 @@ private:
     juce::File root;
     std::vector<Preset> presets;
     std::map<juce::String, Meta> index;
+    bool confirmDeletes = true;
 };
 
 } // namespace patched

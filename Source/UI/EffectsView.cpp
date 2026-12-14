@@ -1,6 +1,7 @@
 #include "EffectsView.h"
 #include "Parameters.h"
 #include "RackLookAndFeel.h"
+#include "Hosting/PluginStateFiles.h"
 
 namespace patched
 {
@@ -12,7 +13,9 @@ static bool isRackChain (int chainId)   { return juce::isPositiveAndBelow (chain
 
 //==============================================================================
 /** One insert position in a mixer strip. */
-class InsertRow : public juce::Component
+class InsertRow : public juce::Component,
+                  public juce::FileDragAndDropTarget,
+                  public juce::SettableTooltipClient
 {
 public:
     InsertRow (EffectsView& o, int chain, int pos) : owner (o), chainId (chain), position (pos)
@@ -36,6 +39,34 @@ public:
     int getPosition() const noexcept   { return position; }
 
     void mouseEnter (const juce::MouseEvent&) override   { if (onHover) onHover (position); }
+
+    // Drop a .vstpreset / .fxp / .fst on an effect to load it.
+    bool isInterestedInFileDrag (const juce::StringArray& files) override
+    {
+        auto* i = insert();
+        return files.size() > 0 && pluginstate::isStateFile (juce::File (files[0])) && i != nullptr && i->hasPlugin();
+    }
+    void fileDragEnter (const juce::StringArray&, int, int) override   { dropHover = true; repaint(); }
+    void fileDragExit (const juce::StringArray&) override               { dropHover = false; repaint(); }
+    void filesDropped (const juce::StringArray& files, int, int) override
+    {
+        dropHover = false;
+        juce::String message;
+        const juce::File file (files[0]);
+        const bool ok = owner.getProcessor().loadStateFileIntoInsert (chainId, position, file, message);
+        flash = ok ? "Loaded " + file.getFileNameWithoutExtension() : message;
+        flashIsError = ! ok;
+        setTooltip (message);
+        repaint();
+        juce::Timer::callAfterDelay (ok ? 3000 : 6000, [safe = juce::Component::SafePointer<InsertRow> (this), text = flash]
+        {
+            if (safe != nullptr && safe->flash == text)
+            {
+                safe->flash.clear();
+                safe->repaint();
+            }
+        });
+    }
 
     void syncMix()
     {
@@ -79,7 +110,12 @@ public:
 
         r.removeFromRight (mixKnob.isVisible() ? 20.0f : 0.0f);
         g.setFont (RackLookAndFeel::lcdFont (10.5f));
-        if (has)
+        if (dropHover || flash.isNotEmpty())
+        {
+            g.setColour (flashIsError && ! dropHover ? juce::Colour (0xffff8a6a) : juce::Colour (0xff6fe0c8));
+            g.drawText (dropHover ? juce::String ("Drop to load preset") : flash, r, juce::Justification::centredLeft, true);
+        }
+        else if (has)
         {
             g.setColour (RackLookAndFeel::lcdText.withAlpha (bypassed ? 0.4f : 1.0f));
             g.drawText (i->getPlugin()->getName(), r, juce::Justification::centredLeft, true);
@@ -148,7 +184,8 @@ private:
     EffectsView& owner;
     const int chainId, position;
     RackKnob mixKnob;
-    bool dragging = false, ignoreClick = false;
+    bool dragging = false, ignoreClick = false, dropHover = false, flashIsError = false;
+    juce::String flash;
 };
 
 //==============================================================================

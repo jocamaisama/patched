@@ -69,6 +69,62 @@ private:
 };
 
 //==============================================================================
+/** "Are you sure?" panel drawn over the Presets page (no separate window, so it can't hide behind the DAW). */
+struct PresetsView::ConfirmOverlay : public juce::Component
+{
+    ConfirmOverlay (juce::String t, juce::String m, juce::String okText)
+        : title (std::move (t)), message (std::move (m))
+    {
+        ok.setButtonText (okText);
+        ok.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff8a2b22));
+        dontAsk.setColour (juce::ToggleButton::textColourId, RackLookAndFeel::panelText);
+        dontAsk.setColour (juce::ToggleButton::tickColourId, RackLookAndFeel::panelText);
+        for (juce::Component* c : { (juce::Component*) &ok, (juce::Component*) &cancel, (juce::Component*) &dontAsk })
+            addAndMakeVisible (c);
+        setWantsKeyboardFocus (true);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colours::black.withAlpha (0.55f));
+        RackLookAndFeel::drawFaceplate (g, panel.toFloat(), juce::Colour (0xff3a3d44));
+        auto r = panel.reduced (24, 20);
+        g.setColour (RackLookAndFeel::panelText);
+        g.setFont (juce::FontOptions (17.0f, juce::Font::bold));
+        g.drawText (title, r.removeFromTop (26), juce::Justification::centredLeft);
+        r.removeFromTop (6);
+        g.setFont (juce::FontOptions (14.0f));
+        g.setColour (RackLookAndFeel::panelText.withAlpha (0.85f));
+        g.drawFittedText (message, r.removeFromTop (60), juce::Justification::topLeft, 4);
+    }
+
+    void resized() override
+    {
+        panel = getLocalBounds().withSizeKeepingCentre (juce::jmin (getWidth() - 40, 460), 200);
+        auto r = panel.reduced (24, 20);
+        auto buttons = r.removeFromBottom (32);
+        ok.setBounds (buttons.removeFromRight (150));
+        buttons.removeFromRight (8);
+        cancel.setBounds (buttons.removeFromRight (100));
+        dontAsk.setBounds (buttons);
+    }
+
+    bool keyPressed (const juce::KeyPress& k) override
+    {
+        if (k == juce::KeyPress::escapeKey)  { cancel.triggerClick(); return true; }
+        if (k == juce::KeyPress::returnKey)  { ok.triggerClick(); return true; }
+        return false;
+    }
+
+    void mouseDown (const juce::MouseEvent&) override {}   // clicks outside the panel do nothing
+
+    juce::String title, message;
+    juce::TextButton ok, cancel { "Cancel" };
+    juce::ToggleButton dontAsk { "Don't ask again" };
+    juce::Rectangle<int> panel;
+};
+
+//==============================================================================
 class PresetsView::FolderModel : public juce::ListBoxModel
 {
 public:
@@ -107,6 +163,27 @@ public:
             g.setColour (RackLookAndFeel::panelText);
             g.drawText (folder.fromLastOccurrenceOf ("/", false, false), r, juce::Justification::centredLeft);
         }
+    }
+
+    void listBoxItemClicked (int row, const juce::MouseEvent& e) override
+    {
+        if (! e.mods.isPopupMenu() || row < firstFolderRow)
+            return;
+        const auto folder = view.folders[row - firstFolderRow];
+        juce::PopupMenu m;
+        m.addItem ("Delete folder \"" + folder.fromLastOccurrenceOf ("/", false, false) + "\"...",
+                   [safe = juce::Component::SafePointer<PresetsView> (&view), folder]
+                   {
+                       if (safe != nullptr)
+                           safe->deleteFolder (folder);
+                   });
+        m.showMenuAsync (juce::PopupMenu::Options().withMousePosition());
+    }
+
+    void deleteKeyPressed (int row) override
+    {
+        if (row >= firstFolderRow)
+            view.deleteFolder (view.folders[row - firstFolderRow]);
     }
 
     void selectedRowsChanged (int) override
@@ -197,6 +274,7 @@ public:
     }
 
     void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override   { load (row); }
+    void deleteKeyPressed (int) override                                        { view.deleteSelected(); }
     void returnKeyPressed (int row) override                                    { load (row); }
 
     void load (int row)
@@ -218,8 +296,7 @@ PresetsView::PresetsView (PatchedProcessor& p)
     : processor (p),
       folderModel (std::make_unique<FolderModel> (*this)),
       presetModel (std::make_unique<PresetModel> (*this)),
-      overwriteButton (std::make_unique<ConfirmButton> ("Save over selected", "Click again to overwrite")),
-      deleteButton (std::make_unique<ConfirmButton> ("Delete", "Click again to delete"))
+      overwriteButton (std::make_unique<ConfirmButton> ("Save over selected", "Click again to overwrite"))
 {
     for (auto* list : { &folderList, &presetList })
     {
@@ -243,6 +320,21 @@ PresetsView::PresetsView (PatchedProcessor& p)
     addAndMakeVisible (newFolderName);
     addFolderButton.onClick = [this] { addFolder(); };
     addAndMakeVisible (addFolderButton);
+    deleteFolderButton.setTooltip ("Delete the selected folder and the presets in it (Undo brings them back)");
+    deleteFolderButton.onClick = [this]
+    {
+        const auto folder = selectedFolderFilter();
+        if (folder.isEmpty())
+            showStatus ("Select a folder on the left first.", true);
+        else
+            deleteFolder (folder);
+    };
+    addAndMakeVisible (deleteFolderButton);
+    askBeforeDeleting.setColour (juce::ToggleButton::textColourId, RackLookAndFeel::panelText.withAlpha (0.85f));
+    askBeforeDeleting.setColour (juce::ToggleButton::tickColourId, RackLookAndFeel::panelText);
+    askBeforeDeleting.setToggleState (processor.getPresetLibrary().shouldConfirmDeletes(), juce::dontSendNotification);
+    askBeforeDeleting.onClick = [this] { processor.getPresetLibrary().setConfirmDeletes (askBeforeDeleting.getToggleState()); };
+    addAndMakeVisible (askBeforeDeleting);
 
     styleEditor (nameBox, "Preset name");
     nameBox.onReturnKey = [this] { saveAsNew(); };
@@ -262,10 +354,10 @@ PresetsView::PresetsView (PatchedProcessor& p)
         root.startAsProcess();
     };
     overwriteButton->onConfirm = [this] { saveOverSelected(); };
-    deleteButton->onConfirm = [this] { deleteSelected(); };
+    deleteButton.onClick = [this] { deleteSelected(); };
     for (juce::Button* b : { (juce::Button*) &saveNewButton, (juce::Button*) &loadButton, (juce::Button*) &applyButton,
                              (juce::Button*) &importButton, (juce::Button*) &showFolderButton,
-                             (juce::Button*) overwriteButton.get(), (juce::Button*) deleteButton.get() })
+                             (juce::Button*) overwriteButton.get(), (juce::Button*) &deleteButton })
         addAndMakeVisible (b);
 
     status.setFont (juce::FontOptions (12.5f));
@@ -273,6 +365,12 @@ PresetsView::PresetsView (PatchedProcessor& p)
     addAndMakeVisible (status);
 
     processor.addRackListener (this);
+
+    // Deleted presets wait a while in "recently deleted" so undo can bring them back; older ones go to the trash.
+    auto& lib = processor.getPresetLibrary();
+    if (lib.purgeRecentlyDeleted (juce::RelativeTime::hours (12)) > 0)
+        lib.removeUnusedSamples (processor.getSamplesInUse());
+
     refreshAll (true);
     folderList.selectRow (allRow);
 }
@@ -391,7 +489,6 @@ void PresetsView::selectPreset (const juce::String& path)
         folderBox.setSelectedId (idx >= 0 ? idx + 2 : 1, juce::dontSendNotification);
     }
     overwriteButton->disarm();
-    deleteButton->disarm();
     showStatus ({});
 }
 
@@ -494,27 +591,107 @@ void PresetsView::applyChanges()
 
 void PresetsView::deleteSelected()
 {
-    if (selectedPath.isEmpty())
+    const auto* preset = processor.getPresetLibrary().find (selectedPath);
+    if (selectedPath.isEmpty() || preset == nullptr)
     {
         showStatus ("Select a preset in the list first.", true);
         return;
     }
-    const auto name = processor.getPresetLibrary().find (selectedPath) != nullptr
-                          ? processor.getPresetLibrary().find (selectedPath)->name : juce::String();
-    if (processor.getPresetLibrary().remove (selectedPath))
+    const auto path = selectedPath, name = preset->name;
+    confirmThen ("Delete preset?", "Delete \"" + name + "\"?\nUndo (Ctrl+Z) brings it back.", "Delete preset", [this, path, name]
     {
-        // Sample copies only this preset used go too; shared ones stay.
-        processor.getPresetLibrary().removeUnusedSamples (processor.getSamplesInUse());
-        selectedPath = {};
-        nameBox.clear();
-        tagsBox.clear();
-        processor.notifyPresetsChanged();
-        showStatus ("Moved \"" + name + "\" to the trash.");
-    }
-    else
+        if (deleteWithUndo (path, false, "Delete preset " + name))
+        {
+            selectedPath = {};
+            nameBox.clear();
+            tagsBox.clear();
+            showStatus ("Deleted \"" + name + "\". Undo (Ctrl+Z) brings it back.");
+        }
+        else
+        {
+            showStatus ("Couldn't delete that preset.", true);
+        }
+    });
+}
+
+void PresetsView::deleteFolder (const juce::String& folder)
+{
+    const int count = processor.getPresetLibrary().countPresetsIn (folder);
+    const auto shortName = folder.fromLastOccurrenceOf ("/", false, false);
+    const auto message = count == 0 ? "Delete the empty folder \"" + shortName + "\"?"
+                                    : "Delete the folder \"" + shortName + "\" and the " + juce::String (count)
+                                          + (count == 1 ? " preset" : " presets") + " in it?\nUndo (Ctrl+Z) brings them back.";
+    confirmThen ("Delete folder?", message, "Delete folder", [this, folder, shortName]
     {
-        showStatus ("Couldn't delete that preset.", true);
+        if (deleteWithUndo (folder, true, "Delete folder " + shortName))
+        {
+            folderList.selectRow (allRow);
+            showStatus ("Deleted folder \"" + shortName + "\". Undo (Ctrl+Z) brings it back.");
+        }
+        else
+        {
+            showStatus ("Couldn't delete that folder.", true);
+        }
+    });
+}
+
+bool PresetsView::deleteWithUndo (const juce::String& relativePath, bool isFolder, const juce::String& description)
+{
+    auto& lib = processor.getPresetLibrary();
+    auto token = std::make_shared<juce::String> (lib.moveToRecentlyDeleted (relativePath, isFolder));
+    if (token->isEmpty())
+        return false;
+
+    auto* proc = &processor;
+    processor.beginUndoStep();
+    processor.recordAction (description,
+        [proc, token]
+        {
+            if (proc->getPresetLibrary().restoreDeleted (*token))
+                proc->notifyPresetsChanged();
+        },
+        [proc, token, relativePath, isFolder]
+        {
+            *token = proc->getPresetLibrary().moveToRecentlyDeleted (relativePath, isFolder);
+            proc->notifyPresetsChanged();
+        });
+    processor.notifyPresetsChanged();
+    return true;
+}
+
+void PresetsView::confirmThen (const juce::String& title, const juce::String& message, const juce::String& okText, std::function<void()> action)
+{
+    if (! processor.getPresetLibrary().shouldConfirmDeletes())
+    {
+        action();
+        return;
     }
+
+    confirmOverlay = std::make_unique<ConfirmOverlay> (title, message, okText);
+    auto close = [safe = juce::Component::SafePointer<PresetsView> (this)] (bool confirmed, bool dontAsk, std::function<void()> a)
+    {
+        // Run after the click finishes: closing destroys the button that was clicked.
+        juce::MessageManager::callAsync ([safe, confirmed, dontAsk, a]
+        {
+            if (safe == nullptr)
+                return;
+            safe->confirmOverlay.reset();
+            if (! confirmed)
+                return;
+            if (dontAsk)
+            {
+                safe->processor.getPresetLibrary().setConfirmDeletes (false);
+                safe->askBeforeDeleting.setToggleState (false, juce::dontSendNotification);
+            }
+            a();
+        });
+    };
+    auto* o = confirmOverlay.get();
+    o->ok.onClick = [o, close, action] { close (true, o->dontAsk.getToggleState(), action); };
+    o->cancel.onClick = [close] { close (false, false, nullptr); };
+    addAndMakeVisible (*o);
+    o->setBounds (getLocalBounds());
+    o->grabKeyboardFocus();
 }
 
 void PresetsView::importFile()
@@ -609,6 +786,11 @@ void PresetsView::resized()
 
     {
         auto a = leftPanel.reduced (16, 0).withTrimmedTop (34).withTrimmedBottom (16);
+        askBeforeDeleting.setBounds (a.removeFromBottom (24));
+        a.removeFromBottom (4);
+        auto lower = a.removeFromBottom (28);
+        deleteFolderButton.setBounds (lower);
+        a.removeFromBottom (6);
         auto bottom = a.removeFromBottom (28);
         addFolderButton.setBounds (bottom.removeFromRight (90));
         bottom.removeFromRight (6);
@@ -646,9 +828,12 @@ void PresetsView::resized()
         saveNewButton.setBounds (pair);
         overwriteButton->setBounds (row());
         applyButton.setBounds (row());
-        deleteButton->setBounds (row());
+        deleteButton.setBounds (row());
         status.setBounds (a);
     }
+
+    if (confirmOverlay != nullptr)
+        confirmOverlay->setBounds (getLocalBounds());
 }
 
 } // namespace patched

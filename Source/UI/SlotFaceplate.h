@@ -79,7 +79,7 @@ private:
     juce::Rectangle<float> lcdArea, ledArea, cpuArea, envPanel;
     juce::String statusText;
     std::unique_ptr<juce::FileChooser> sampleChooser;
-    bool dropHover = false, showingSampler = false;
+    bool dropHover = false, showingSampler = false, dropIsPreset = false;
     int samplerChange = -1;
     void loadSample (const juce::File&);
     float ledLevel = 0.0f, cpuShown = 0.0f;

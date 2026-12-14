@@ -74,6 +74,8 @@ void PresetLibrary::loadIndex()
 {
     index.clear();
     if (auto xml = juce::XmlDocument::parse (root.getChildFile (indexName)))
+    {
+        confirmDeletes = xml->getBoolAttribute ("confirmDeletes", true);
         for (auto* e : xml->getChildWithTagNameIterator ("PRESET"))
         {
             Meta m;
@@ -81,11 +83,13 @@ void PresetLibrary::loadIndex()
             m.favourite = e->getBoolAttribute ("favourite");
             index[e->getStringAttribute ("path")] = m;
         }
+    }
 }
 
 void PresetLibrary::saveIndex() const
 {
     juce::XmlElement xml ("PATCHED_LIBRARY");
+    xml.setAttribute ("confirmDeletes", confirmDeletes);
     for (auto& [path, m] : index)
     {
         if (m.tags.isEmpty() && ! m.favourite)
@@ -136,7 +140,8 @@ juce::StringArray PresetLibrary::getFolders() const
     juce::StringArray folders;
     if (root.isDirectory())
         for (const auto& entry : juce::RangedDirectoryIterator (root, true, "*", juce::File::findDirectories))
-            folders.add (relativePath (entry.getFile()));
+            if (! entry.getFile().isAChildOf (getSamplesFolder()) && entry.getFile() != getSamplesFolder())
+                folders.add (relativePath (entry.getFile()));
     folders.sortNatural();
     return folders;
 }
@@ -274,6 +279,125 @@ bool PresetLibrary::remove (const juce::String& path)
     return true;
 }
 
+//==============================================================================
+void PresetLibrary::setConfirmDeletes (bool shouldConfirm)
+{
+    confirmDeletes = shouldConfirm;
+    saveIndex();
+}
+
+juce::File PresetLibrary::getRecentlyDeletedFolder() const
+{
+    return root.getSiblingFile (root.getFileName() + " (recently deleted)");
+}
+
+int PresetLibrary::countPresetsIn (const juce::String& folder) const
+{
+    const auto clean = cleanFolder (folder);
+    int n = 0;
+    for (auto& p : presets)
+        if (p.folder == clean || p.folder.startsWith (clean + "/"))
+            ++n;
+    return n;
+}
+
+juce::String PresetLibrary::moveToRecentlyDeleted (const juce::String& relative, bool isFolder)
+{
+    const auto clean = isFolder ? cleanFolder (relative) : relative;
+    const auto source = isFolder ? root.getChildFile (clean) : fileFor (clean);
+    if (clean.isEmpty() || ! source.exists() || source == root || source == getSamplesFolder())
+        return {};
+
+    const auto token = juce::String (juce::Time::currentTimeMillis()) + "-" + juce::String::toHexString (juce::Random::getSystemRandom().nextInt());
+    const auto entry = getRecentlyDeletedFolder().getChildFile (token);
+    const auto target = entry.getChildFile ("items").getChildFile (clean);
+    if (! target.getParentDirectory().createDirectory() || ! source.moveFileTo (target))
+    {
+        entry.deleteRecursively();
+        return {};
+    }
+
+    // Keep the tags and favourites so undo brings them back too.
+    juce::XmlElement meta ("DELETED");
+    meta.setAttribute ("path", clean);
+    meta.setAttribute ("folder", isFolder);
+    for (auto it = index.begin(); it != index.end();)
+    {
+        if (it->first == clean || (isFolder && it->first.startsWith (clean + "/")))
+        {
+            auto* e = meta.createNewChildElement ("PRESET");
+            e->setAttribute ("path", it->first);
+            e->setAttribute ("tags", it->second.tags.joinIntoString (", "));
+            e->setAttribute ("favourite", it->second.favourite);
+            it = index.erase (it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+    meta.writeTo (entry.getChildFile ("deleted.xml"));
+    saveIndex();
+    refresh();
+    return token;
+}
+
+bool PresetLibrary::restoreDeleted (const juce::String& token)
+{
+    const auto entry = getRecentlyDeletedFolder().getChildFile (token);
+    auto meta = juce::XmlDocument::parse (entry.getChildFile ("deleted.xml"));
+    if (meta == nullptr)
+        return false;
+
+    const auto path = meta->getStringAttribute ("path");
+    const auto source = entry.getChildFile ("items").getChildFile (path);
+    const auto target = root.getChildFile (path);
+    if (! source.exists() || target.exists())
+        return false;
+    if (! target.getParentDirectory().createDirectory() || ! source.moveFileTo (target))
+        return false;
+
+    loadIndex();
+    for (auto* e : meta->getChildWithTagNameIterator ("PRESET"))
+    {
+        Meta m;
+        m.tags = parseTags (e->getStringAttribute ("tags"));
+        m.favourite = e->getBoolAttribute ("favourite");
+        index[e->getStringAttribute ("path")] = m;
+    }
+    saveIndex();
+    entry.deleteRecursively();
+    refresh();
+    return true;
+}
+
+int PresetLibrary::purgeRecentlyDeleted (juce::RelativeTime age)
+{
+    const auto folder = getRecentlyDeletedFolder();
+    if (! folder.isDirectory())
+        return 0;
+
+    const auto cutoff = juce::Time::getCurrentTime() - age;
+    int purged = 0;
+    for (const auto& entry : juce::RangedDirectoryIterator (folder, false, "*", juce::File::findDirectories))
+    {
+        const auto millis = entry.getFile().getFileName().upToFirstOccurrenceOf ("-", false, false).getLargeIntValue();
+        if (juce::Time (millis) <= cutoff)
+        {
+            // Hand the preset files themselves to the system trash so they can still be recovered there.
+            const auto items = entry.getFile().getChildFile ("items");
+            for (const auto& item : juce::RangedDirectoryIterator (items, false, "*", juce::File::findFilesAndDirectories))
+                if (! item.getFile().moveToTrash())
+                    item.getFile().deleteRecursively();
+            entry.getFile().deleteRecursively();
+            ++purged;
+        }
+    }
+    if (folder.getNumberOfChildFiles (juce::File::findFilesAndDirectories) == 0)
+        folder.deleteFile();
+    return purged;
+}
+
 juce::String PresetLibrary::importFile (const juce::File& source, const juce::String& folder)
 {
     auto xml = juce::XmlDocument::parse (source);
@@ -363,6 +487,12 @@ int PresetLibrary::removeUnusedSamples (const juce::StringArray& keep) const
                 used.addIfNotAlreadyThere (juce::File::createFileWithoutCheckingPath (f).getFileName());
     for (auto& f : keep)
         used.addIfNotAlreadyThere (juce::File::createFileWithoutCheckingPath (f).getFileName());
+    // Presets in "recently deleted" can still come back with undo: keep their samples for now.
+    if (getRecentlyDeletedFolder().isDirectory())
+        for (const auto& entry : juce::RangedDirectoryIterator (getRecentlyDeletedFolder(), true, juce::String ("*") + extension, juce::File::findFiles))
+            if (auto xml = juce::XmlDocument::parse (entry.getFile()))
+                for (auto& f : samplesUsedBy (*xml))
+                    used.addIfNotAlreadyThere (juce::File::createFileWithoutCheckingPath (f).getFileName());
 
     int removed = 0;
     for (const auto& entry : juce::RangedDirectoryIterator (folder, false, "*", juce::File::findFiles))

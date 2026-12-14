@@ -2,6 +2,7 @@
 #include "SamplerEditor.h"
 #include "Parameters.h"
 #include "RackLookAndFeel.h"
+#include "Hosting/PluginStateFiles.h"
 
 namespace patched
 {
@@ -149,14 +150,37 @@ void SlotFaceplate::loadSample (const juce::File& f)
 
 bool SlotFaceplate::isInterestedInFileDrag (const juce::StringArray& files)
 {
-    return files.size() > 0 && SamplerEditor::isAudioFile (files[0]);
+    if (files.size() == 0)
+        return false;
+    dropIsPreset = pluginstate::isStateFile (juce::File (files[0]));
+    return dropIsPreset || SamplerEditor::isAudioFile (files[0]);
 }
 
 void SlotFaceplate::filesDropped (const juce::StringArray& files, int, int)
 {
     dropHover = false;
-    if (files.size() > 0)
-        loadSample (juce::File (files[0]));
+    if (files.size() == 0)
+        return;
+
+    const juce::File file (files[0]);
+    if (pluginstate::isStateFile (file))
+    {
+        juce::String message;
+        const bool ok = processor.loadStateFileIntoSlot (index, file, message);
+        statusText = ok ? "LOADED " + file.getFileNameWithoutExtension() : "ERROR: " + message;
+        setTooltip (message);
+        repaint();
+        juce::Timer::callAfterDelay (ok ? 4000 : 8000, [safe = juce::Component::SafePointer<SlotFaceplate> (this), text = statusText]
+        {
+            if (safe != nullptr && safe->statusText == text)
+            {
+                safe->statusText.clear();
+                safe->repaint();
+            }
+        });
+        return;
+    }
+    loadSample (file);
 }
 
 void SlotFaceplate::mouseDoubleClick (const juce::MouseEvent& e)
@@ -348,7 +372,7 @@ void SlotFaceplate::paint (juce::Graphics& g)
         g.fillRoundedRectangle (r, 3.0f);
         g.setColour (juce::Colours::white);
         g.setFont (juce::FontOptions (18.0f, juce::Font::bold));
-        g.drawText ("Drop to load as a sampler rack", r, juce::Justification::centred);
+        g.drawText (dropIsPreset ? "Drop to load this preset into the plugin" : "Drop to load as a sampler rack", r, juce::Justification::centred);
     }
 }
 

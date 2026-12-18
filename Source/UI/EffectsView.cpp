@@ -3,6 +3,7 @@
 #include "RackLookAndFeel.h"
 #include "Hosting/PluginStateFiles.h"
 #include "LevelMeter.h"
+#include "PluginPicker.h"
 
 namespace patched
 {
@@ -44,22 +45,38 @@ public:
     // Drop a .vstpreset / .fxp / .fst on an effect to load it.
     bool isInterestedInFileDrag (const juce::StringArray& files) override
     {
-        auto* i = insert();
-        return files.size() > 0 && pluginstate::isStateFile (juce::File (files[0])) && i != nullptr && i->hasPlugin();
+        return files.size() > 0 && pluginstate::isStateFile (juce::File (files[0])) && insert() != nullptr;
     }
-    void fileDragEnter (const juce::StringArray&, int, int) override   { dropHover = true; repaint(); }
-    void fileDragExit (const juce::StringArray&) override               { dropHover = false; repaint(); }
     void filesDropped (const juce::StringArray& files, int, int) override
     {
         dropHover = false;
         juce::String message;
         const juce::File file (files[0]);
-        const bool ok = owner.getProcessor().loadStateFileIntoInsert (chainId, position, file, message);
-        flash = ok ? "Loaded " + file.getFileNameWithoutExtension() : message;
-        flashIsError = ! ok;
-        setTooltip (message);
+        auto& proc = owner.getProcessor();
+        bool ok = false;
+
+        // An FL .fst names its plugin(s): an empty insert, or a whole saved mixer track, loads them.
+        const bool isFst = file.hasFileExtension ("fst");
+        if (isFst && (! insert()->hasPlugin() || pluginstate::parseFstAll (file).size() > 1))
+            ok = proc.loadFstIntoChain (chainId, position, file, message);
+        else if (! insert()->hasPlugin())
+            message = "Load an effect into this slot first, then drop its preset file on it.";
+        else
+        {
+            ok = proc.loadStateFileIntoInsert (chainId, position, file, message);
+            if (ok) message = "Loaded " + file.getFileNameWithoutExtension();
+        }
+        showFlash (ok ? (message.isNotEmpty() ? message : "Loaded " + file.getFileNameWithoutExtension()) : message, ! ok);
+    }
+
+    /** A short message across the row (green, or red for errors); the tooltip keeps it. */
+    void showFlash (const juce::String& text, bool isError)
+    {
+        flash = text;
+        flashIsError = isError;
+        setTooltip (text);
         repaint();
-        juce::Timer::callAfterDelay (ok ? 3000 : 6000, [safe = juce::Component::SafePointer<InsertRow> (this), text = flash]
+        juce::Timer::callAfterDelay (isError ? 6000 : 4000, [safe = juce::Component::SafePointer<InsertRow> (this), text]
         {
             if (safe != nullptr && safe->flash == text)
             {
@@ -356,16 +373,32 @@ public:
         }
     }
 
-    // Dropping a preset file anywhere on the strip loads it into the selected effect.
+    // Dropping a preset file anywhere on the strip: an FL mixer-track .fst fills the
+    // empty inserts; other preset files go to the selected effect.
     bool isInterestedInFileDrag (const juce::StringArray& files) override
     {
-        return files.size() > 0 && pluginstate::isStateFile (juce::File (files[0])) && selectedInsert() != nullptr
-               && selectedInsert()->hasPlugin();
+        return files.size() > 0 && pluginstate::isStateFile (juce::File (files[0]));
     }
     void filesDropped (const juce::StringArray& files, int, int) override
     {
-        if (selectedPosition >= 0)
+        const juce::File file (files[0]);
+        const bool hasSelected = selectedInsert() != nullptr && selectedInsert()->hasPlugin();
+        if (hasSelected && ! (file.hasFileExtension ("fst") && pluginstate::parseFstAll (file).size() > 1))
+        {
             rows[(size_t) selectedPosition]->filesDropped (files, 0, 0);
+            return;
+        }
+
+        juce::String message;
+        if (file.hasFileExtension ("fst"))
+        {
+            const bool ok = owner.getProcessor().loadFstIntoChain (chainId, -1, file, message);
+            rows.front()->showFlash (message.isNotEmpty() ? message : "Nothing to load", ! ok);
+        }
+        else
+        {
+            rows.front()->showFlash ("Load an effect first, then drop its preset file on it.", true);
+        }
     }
 
     void updateMeter (double seconds)
@@ -380,7 +413,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        RackLookAndFeel::drawFaceplate (g, getLocalBounds().toFloat().reduced (2.0f, 0.0f), owner.chainColour (chainId));
+        RackLookAndFeel::drawFaceplate (g, plateArea.toFloat().reduced (2.0f, 0.0f), owner.chainColour (chainId));
         RackLookAndFeel::drawLcd (g, lcdArea.toFloat(), { owner.chainName (chainId).substring (0, 12).toUpperCase() });
 
         g.setColour (juce::Colours::black.withAlpha (0.6f));
@@ -406,7 +439,13 @@ public:
 
     void resized() override
     {
-        auto r = getLocalBounds().reduced (8, 8);
+        // The meter runs the full height in the gap beside the faceplate, clear of its screws.
+        auto all = getLocalBounds();
+        meterArea = all.removeFromRight (meterWidth).reduced (1, 6);
+        meter.setBounds (meterArea);
+        plateArea = all;
+
+        auto r = plateArea.reduced (8, 8);
         lcdArea = r.removeFromTop (24);
         r.removeFromTop (16);
         insertsArea = r.removeFromTop (EffectChain::numInserts * 20);
@@ -441,17 +480,15 @@ public:
             r.removeFromTop (30);
         }
 
-        meterArea = r.removeFromRight (24).withTrimmedBottom (4);
-        meter.setBounds (meterArea);
-        r.removeFromRight (2);
-        fader.setBounds (r);
+        fader.setBounds (r.withTrimmedBottom (10));   // above the bottom screws
     }
 
     void mouseDown (const juce::MouseEvent& e) override   { if (isRackChain (chainId)) owner.beginStripDrag (*this, chainId, e.getEventRelativeTo (getParentComponent())); }
     void mouseDrag (const juce::MouseEvent& e) override   { if (isRackChain (chainId)) owner.continueStripDrag (e.getEventRelativeTo (getParentComponent())); }
     void mouseUp (const juce::MouseEvent& e) override     { if (isRackChain (chainId)) owner.endStripDrag (e.getEventRelativeTo (getParentComponent())); }
 
-    static constexpr int width = 156;
+    static constexpr int meterWidth = 18;
+    static constexpr int width = 156 + meterWidth;
 
 private:
     EffectsView& owner;
@@ -463,7 +500,7 @@ private:
     RackKnob pan, bigMix;
     int selectedPosition = -1;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> muteAtt, soloAtt;
-    juce::Rectangle<int> lcdArea, insertsArea, meterArea, mixLabelArea, panLabelArea;
+    juce::Rectangle<int> plateArea, lcdArea, insertsArea, meterArea, mixLabelArea, panLabelArea;
 };
 
 //==============================================================================
@@ -930,24 +967,30 @@ void EffectsView::showInsertMenu (int chainId, int position, juce::Component& ta
         return;
 
     auto& insert = chain->getInsert (position);
-    juce::PopupMenu menu;
-    const auto effects = processor.getHost().getEffects();
-
-    std::map<juce::String, juce::PopupMenu> byVendor;
-    for (int i = 0; i < effects.size(); ++i)
-        byVendor[effects[i].manufacturerName.isEmpty() ? juce::String ("Unknown") : effects[i].manufacturerName]
-            .addItem (1000 + i, PluginHost::menuName (effects[i]));
-
-    juce::PopupMenu load;
-    for (auto& [vendor, sub] : byVendor)
-        load.addSubMenu (vendor, sub);
-
     const bool filled = insert.hasPlugin() || insert.missingPluginXml != nullptr;
 
-    if (effects.isEmpty())
-        menu.addItem (-1, "No effects found: scan in the Plugin Scanner tab", false);
-    else
-        menu.addSubMenu (filled ? "Replace with" : "Load effect", load);
+    juce::Component::SafePointer<juce::Component> safeTarget (&target);
+    auto openPicker = [this, chainId, position, safeTarget]
+    {
+        if (safeTarget == nullptr)
+            return;
+        PluginPicker::showPopup (processor.getHost(), PluginPicker::Kind::effects, *safeTarget,
+                                 [this, safe = juce::Component::SafePointer<EffectsView> (this), chainId, position] (const juce::PluginDescription& d)
+                                 {
+                                     if (safe != nullptr)
+                                         processor.loadEffect (chainId, position, d);
+                                 });
+    };
+
+    // An empty slot goes straight to the searchable list.
+    if (! filled)
+    {
+        openPicker();
+        return;
+    }
+
+    juce::PopupMenu menu;
+    menu.addItem (1000, "Replace with...");
 
     if (filled)
     {
@@ -958,14 +1001,14 @@ void EffectsView::showInsertMenu (int chainId, int position, juce::Component& ta
     }
 
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target),
-        [this, safe = juce::Component::SafePointer<EffectsView> (this), chainId, position, effects] (int result)
+        [this, safe = juce::Component::SafePointer<EffectsView> (this), chainId, position, openPicker] (int result)
         {
             if (safe == nullptr || result <= 0)
                 return;
 
             auto* c = processor.getChain (chainId);
-            if (result >= 1000)
-                processor.loadEffect (chainId, position, effects[result - 1000]);
+            if (result == 1000)
+                openPicker();
             else if (result == 1)
                 openInsertEditor (chainId, position);
             else if (result == 2 && c != nullptr)

@@ -8,6 +8,7 @@
 #include "Sampler/SamplerInstrument.h"
 #include "Parameters.h"
 #include "Hosting/PluginStateFiles.h"
+#include "Hosting/PluginHost.h"
 
 using namespace patched;
 
@@ -1018,6 +1019,37 @@ public:
 static AhdsrTests ahdsrTests;
 static EffectChainTests effectChainTests;
 static LatencyTests latencyTests;
+
+struct PluginListTests : juce::UnitTest
+{
+    PluginListTests() : juce::UnitTest ("Plugin list", "PATCHED") {}
+
+    static juce::PluginDescription make (const juce::String& name, const juce::String& vendor, const juce::String& format, bool instrument = false)
+    {
+        juce::PluginDescription d;
+        d.name = name; d.manufacturerName = vendor; d.pluginFormatName = format; d.isInstrument = instrument;
+        d.fileOrIdentifier = "/plugins/" + name + (format == "VST3" ? ".vst3" : ".dll");
+        return d;
+    }
+
+    void runTest() override
+    {
+        beginTest ("Names compare loosely");
+        expectEquals (PluginHost::comparableName ("LFOTool_x64"), juce::String ("lfotool"));
+        expectEquals (PluginHost::comparableName ("LFO Tool"), juce::String ("lfotool"));
+        expectEquals (PluginHost::comparableName ("Serum (x64)"), juce::String ("serum"));
+
+        beginTest ("A VST2 with a VST3 twin is hidden; one without stays");
+        juce::Array<juce::PluginDescription> all { make ("Kleverb", "Klevgrand", "VST3"), make ("Kleverb", "Klevgrand", "VST"),
+                                                   make ("LFOTool_x64", "Xfer Records", "VST"),
+                                                   make ("Pro-Q 4", "FabFilter", "VST3"), make ("Pro-Q 4", "FabFilter", "VST", true) };
+        expect (PluginHost::hasVst3Twin (all[1], all));
+        expect (! PluginHost::hasVst3Twin (all[0], all));    // the VST3 itself stays
+        expect (! PluginHost::hasVst3Twin (all[2], all));    // VST2 only
+        expect (! PluginHost::hasVst3Twin (all[4], all));    // an instrument isn't the effect's twin
+    }
+};
+static PluginListTests pluginListTests;
 static GainLawTests gainLawTests;
 static LayerRouterTests layerRouterTests;
 static ModulationTests modulationTests;
@@ -1142,6 +1174,41 @@ public:
                                 + juce::String ((int) real.controller.getSize()) + " bytes, starts "
                                 + juce::String::toHexString (real.component.getData(), juce::jmin (16, (int) real.component.getSize())));
                 }
+
+            // A saved FL mixer track: several plugins, each after its own 212 event.
+            {
+                juce::MemoryOutputStream track;
+                for (auto name : { "Kleverb", "LFOTool" })
+                {
+                    juce::MemoryOutputStream rec;
+                    le32 (rec, 12);
+                    const auto n = (juce::uint32) std::strlen (name);
+                    le32 (rec, 54); le64 (rec, n); rec.write (name, n);
+                    le32 (rec, 53); le64 (rec, 5); rec.write ("STATE", 5);
+                    track.writeByte ((char) 212); track.writeByte (4); le32 (track, 2);
+                    track.writeByte ((char) 213); track.writeByte ((char) rec.getDataSize());
+                    track.write (rec.getData(), rec.getDataSize());
+                }
+                juce::MemoryOutputStream f;
+                f.write ("FLhd", 4); le32 (f, 6); f.writeShort (0); f.writeShort (1); f.writeShort (96);
+                f.write ("FLdt", 4); le32 (f, (juce::uint32) track.getDataSize());
+                f.write (track.getData(), track.getDataSize());
+
+                const auto all = parseFstAll (f.getMemoryBlock());
+                expectEquals ((int) all.size(), 2);
+                if (all.size() == 2)
+                {
+                    expectEquals (all[0].pluginName, juce::String ("Kleverb"));
+                    expectEquals (all[1].pluginName, juce::String ("LFOTool"));
+                }
+            }
+
+            if (const auto dir = juce::SystemStats::getEnvironmentVariable ("PATCHED_FST_DIR", {}); dir.isNotEmpty())
+                for (const auto& entry : juce::RangedDirectoryIterator (juce::File (dir), false, "*.fst"))
+                    for (const auto& plugin : parseFstAll (entry.getFile()))
+                        logMessage ("  in " + entry.getFile().getFileName() + ": \"" + plugin.pluginName + "\" by " + plugin.vendor
+                                    + (plugin.vst2UniqueId != 0 ? " (VST2)" : "") + ", " + juce::String ((int) plugin.component.getSize())
+                                    + " bytes" + (plugin.ok() ? juce::String() : ", " + plugin.error));
 
             patched::SamplerInstrument s;   // not Keyscape: refused before anything changes
             juce::String message;

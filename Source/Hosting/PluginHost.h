@@ -24,9 +24,39 @@ public:
     juce::AudioPluginFormatManager& getFormatManager() noexcept   { return formatManager; }
     juce::KnownPluginList& getKnownPlugins() noexcept             { return knownPlugins; }
 
-    /** Instruments first, then effects, each sorted by name. */
+    /** Instruments and effects, each sorted by name. A VST2 plugin that is also
+        installed as VST3 is left out, so each plugin appears once. */
     juce::Array<juce::PluginDescription> getInstruments() const;
     juce::Array<juce::PluginDescription> getEffects() const;
+
+    /** True if `vst2` has a VST3 twin in `all` (same plugin, same maker). */
+    static bool hasVst3Twin (const juce::PluginDescription& vst2, const juce::Array<juce::PluginDescription>& all);
+    /** Plugin name reduced for comparing ("LFOTool_x64" and "LFO Tool" both give "lfotool"). */
+    static juce::String comparableName (const juce::String&);
+
+    //==============================================================================
+    /** Recently loaded plugins, newest first (instruments or effects). */
+    juce::Array<juce::PluginDescription> getRecent (bool instruments) const;
+    void noteUsed (const juce::PluginDescription&);
+
+    //==============================================================================
+    /** Folders the user added to the scan, on top of the usual places. */
+    juce::StringArray getCustomScanFolders() const   { return customFolders; }
+    void setCustomScanFolders (const juce::StringArray&);
+    /** Where a format is looked for: its usual folders, extra common ones, and the user's. */
+    juce::FileSearchPath getSearchPath (juce::AudioPluginFormat&) const;
+
+    /** Plugins the scanner skipped (they crashed, hung or failed to open). They stay
+        skipped until retried. */
+    juce::StringArray getSkippedFiles() const;
+    /** Lets these be scanned again on the next scan. */
+    void retrySkipped (const juce::StringArray& files);
+
+    //==============================================================================
+    /** The scanned plugin a saved state belongs to (from an .fst), by its ID, then
+        its file, then its name. */
+    std::optional<juce::PluginDescription> findForState (const juce::MemoryBlock& vst3Guid, int vst2UniqueId,
+                                                         const juce::String& path, const juce::StringArray& names) const;
 
     /** Name for menus: adds "(AU)" to Audio Units so they can be told apart from the VST3 of the same plugin. */
     static juce::String menuName (const juce::PluginDescription& d)
@@ -70,6 +100,10 @@ private:
     juce::KnownPluginList knownPlugins;
     std::unique_ptr<ScanThread> scanThread;
     juce::StringArray lastSkipped;
+    juce::StringArray customFolders;
+    juce::StringArray recent;   // identifier strings, newest first
+    void loadSettings();
+    void saveSettings() const;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginHost)
 };

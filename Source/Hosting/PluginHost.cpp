@@ -1,5 +1,6 @@
 #include "PluginHost.h"
 #include "Sampler/SamplerInstrument.h"
+#include "PluginStateFiles.h"
 
 namespace patched
 {
@@ -25,7 +26,7 @@ public:
         // Everything to look at, from every format, so progress covers the whole scan.
         std::vector<std::pair<juce::AudioPluginFormat*, juce::String>> todo;
         for (auto* format : host.formatManager.getFormats())
-            for (auto& file : format->searchPathsForPlugins (format->getDefaultLocationsToSearch(), true, false))
+            for (auto& file : format->searchPathsForPlugins (host.getSearchPath (*format), true, false))
                 if (! host.knownPlugins.isListingUpToDate (file, *format)
                     && ! host.knownPlugins.getBlacklistedFiles().contains (file))
                     todo.emplace_back (format, file);
@@ -125,6 +126,7 @@ PluginHost::PluginHost()
 {
     juce::addDefaultFormatsToManager (formatManager);
     loadKnownPluginList();
+    loadSettings();
     knownPlugins.addChangeListener (this);
 }
 
@@ -181,22 +183,189 @@ static juce::Array<juce::PluginDescription> sortedByName (juce::Array<juce::Plug
     return list;
 }
 
-juce::Array<juce::PluginDescription> PluginHost::getInstruments() const
+juce::String PluginHost::comparableName (const juce::String& name)
+{
+    auto n = name.toLowerCase();
+    for (auto suffix : { "(x64)", "x64", "_64", "64bit", "(64 bit)", "vst3", "vst2", "vst" })
+        if (n.trimEnd().endsWith (suffix))
+            n = n.trimEnd().dropLastCharacters ((int) std::strlen (suffix));
+    return n.retainCharacters ("abcdefghijklmnopqrstuvwxyz0123456789");
+}
+
+static juce::String comparableVendor (const juce::String& vendor)
+{
+    // "Xfer Records" vs "Xfer": compare the first word only.
+    return vendor.trim().upToFirstOccurrenceOf (" ", false, false).toLowerCase().retainCharacters ("abcdefghijklmnopqrstuvwxyz0123456789");
+}
+
+bool PluginHost::hasVst3Twin (const juce::PluginDescription& vst2, const juce::Array<juce::PluginDescription>& all)
+{
+    if (vst2.pluginFormatName != "VST")
+        return false;
+    const auto name = comparableName (vst2.name);
+    const auto vendor = comparableVendor (vst2.manufacturerName);
+    for (const auto& d : all)
+        if (d.pluginFormatName == "VST3" && d.isInstrument == vst2.isInstrument
+            && comparableName (d.name) == name
+            && (vendor.isEmpty() || comparableVendor (d.manufacturerName).isEmpty() || comparableVendor (d.manufacturerName) == vendor))
+            return true;
+    return false;
+}
+
+static juce::Array<juce::PluginDescription> withoutDuplicates (const juce::Array<juce::PluginDescription>& all, bool instruments)
 {
     juce::Array<juce::PluginDescription> result;
-    for (const auto& d : knownPlugins.getTypes())
-        if (d.isInstrument)
+    for (const auto& d : all)
+        if (d.isInstrument == instruments && ! PluginHost::hasVst3Twin (d, all))
             result.add (d);
-    return sortedByName (result);
+    return result;
+}
+
+juce::Array<juce::PluginDescription> PluginHost::getInstruments() const
+{
+    return sortedByName (withoutDuplicates (knownPlugins.getTypes(), true));
 }
 
 juce::Array<juce::PluginDescription> PluginHost::getEffects() const
 {
+    return sortedByName (withoutDuplicates (knownPlugins.getTypes(), false));
+}
+
+//==============================================================================
+juce::Array<juce::PluginDescription> PluginHost::getRecent (bool instruments) const
+{
     juce::Array<juce::PluginDescription> result;
-    for (const auto& d : knownPlugins.getTypes())
-        if (! d.isInstrument)
-            result.add (d);
-    return sortedByName (result);
+    for (const auto& id : recent)
+        if (auto d = findByIdentifier (id); d && d->isInstrument == instruments)
+            result.add (*d);
+    return result;
+}
+
+void PluginHost::noteUsed (const juce::PluginDescription& d)
+{
+    if (SamplerInstrument::isSamplerDescription (d))
+        return;
+    const auto id = d.createIdentifierString();
+    recent.removeString (id);
+    recent.insert (0, id);
+    recent.removeRange (16, recent.size());
+    saveSettings();
+}
+
+//==============================================================================
+void PluginHost::setCustomScanFolders (const juce::StringArray& folders)
+{
+    customFolders = folders;
+    customFolders.trim();
+    customFolders.removeEmptyStrings();
+    customFolders.removeDuplicates (true);
+    saveSettings();
+}
+
+juce::FileSearchPath PluginHost::getSearchPath (juce::AudioPluginFormat& format) const
+{
+    auto path = format.getDefaultLocationsToSearch();
+
+   #if JUCE_WINDOWS
+    if (format.getName() == "VST")
+    {
+        // Common VST2 folders that installers use but the defaults miss (LFOTool goes in Common Files\VST2).
+        const auto programFiles = juce::File::getSpecialLocation (juce::File::globalApplicationsDirectory);
+        const auto common = programFiles.getChildFile ("Common Files");
+        for (auto f : { common.getChildFile ("VST2"), common.getChildFile ("VST"), common.getChildFile ("Steinberg").getChildFile ("VST2"),
+                        programFiles.getChildFile ("VSTPlugins"), programFiles.getChildFile ("Steinberg").getChildFile ("VSTPlugins") })
+            if (f.isDirectory())
+                path.addIfNotAlreadyThere (f);
+    }
+   #endif
+
+    if (format.getName() != "AudioUnit")
+        for (const auto& folder : customFolders)
+            if (juce::File::isAbsolutePath (folder) && juce::File (folder).isDirectory())
+                path.addIfNotAlreadyThere (juce::File (folder));
+
+    path.removeRedundantPaths();
+    return path;
+}
+
+juce::StringArray PluginHost::getSkippedFiles() const
+{
+    return knownPlugins.getBlacklistedFiles();
+}
+
+void PluginHost::retrySkipped (const juce::StringArray& files)
+{
+    for (const auto& f : files)
+        knownPlugins.removeFromBlacklist (f);
+    // A crashed scan's leftover marker would put it straight back.
+    getDataDirectory().getChildFile ("scan-in-progress.txt").deleteFile();
+}
+
+void PluginHost::loadSettings()
+{
+    if (auto xml = juce::XmlDocument::parse (getDataDirectory().getChildFile ("host-settings.xml")))
+    {
+        if (auto* f = xml->getChildByName ("SCANFOLDERS"))
+            for (auto* e : f->getChildIterator())
+                customFolders.add (e->getStringAttribute ("path"));
+        if (auto* r = xml->getChildByName ("RECENT"))
+            for (auto* e : r->getChildIterator())
+                recent.add (e->getStringAttribute ("id"));
+    }
+}
+
+void PluginHost::saveSettings() const
+{
+    juce::XmlElement xml ("PATCHEDHOST");
+    auto* f = xml.createNewChildElement ("SCANFOLDERS");
+    for (const auto& folder : customFolders)
+        f->createNewChildElement ("FOLDER")->setAttribute ("path", folder);
+    auto* r = xml.createNewChildElement ("RECENT");
+    for (const auto& id : recent)
+        r->createNewChildElement ("PLUGIN")->setAttribute ("id", id);
+    xml.writeTo (getDataDirectory().getChildFile ("host-settings.xml"));
+}
+
+//==============================================================================
+std::optional<juce::PluginDescription> PluginHost::findForState (const juce::MemoryBlock& guid, int vst2Id,
+                                                                 const juce::String& path, const juce::StringArray& names) const
+{
+    const auto types = knownPlugins.getTypes();
+
+    // 1. The exact plugin by its ID (also picks the right plugin inside a Waves shell).
+    if (guid.getSize() == 16)
+    {
+        const auto ids = pluginstate::uniqueIdsForGuid (guid);
+        for (const auto& d : types)
+            if (d.pluginFormatName == "VST3" && (d.uniqueId == ids[0] || d.uniqueId == ids[1]
+                                                  || d.deprecatedUid == ids[0] || d.deprecatedUid == ids[1]))
+                return d;
+    }
+    if (vst2Id != 0)
+    {
+        const int swapped = (int) juce::ByteOrder::swap ((juce::uint32) vst2Id);
+        for (const auto& d : types)
+            if (d.pluginFormatName == "VST" && (d.uniqueId == vst2Id || d.uniqueId == swapped))
+                return d;
+    }
+
+    // 2. The same file, in case it is installed in the same place here.
+    const auto fileName = path.replaceCharacter ('\\', '/').fromLastOccurrenceOf ("/", false, false);
+    if (fileName.isNotEmpty())
+        for (const auto& d : types)
+            if (juce::File::createFileWithoutCheckingPath (d.fileOrIdentifier).getFileName().equalsIgnoreCase (fileName)
+                && ! fileName.containsIgnoreCase ("waveshell"))
+                return d;
+
+    // 3. By name: the VST3 first if both are installed.
+    for (const auto* format : { "VST3", "VST", "AudioUnit" })
+        for (const auto& name : names)
+            if (const auto wanted = comparableName (name); wanted.isNotEmpty())
+                for (const auto& d : types)
+                    if (d.pluginFormatName == format && comparableName (d.name) == wanted)
+                        return d;
+
+    return std::nullopt;
 }
 
 std::optional<juce::PluginDescription> PluginHost::findByIdentifier (const juce::String& id) const

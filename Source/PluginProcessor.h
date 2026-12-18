@@ -117,6 +117,10 @@ public:
     /** Loads a .vstpreset / .fxp / .fst into a rack's plugin or an insert's effect (with undo). */
     bool loadStateFileIntoSlot (int slot, const juce::File&, juce::String& message);
     bool loadStateFileIntoInsert (int chainId, int position, const juce::File&, juce::String& message);
+    /** Loads every plugin saved in an FL .fst (a whole mixer track, or one effect) into
+        empty inserts of the chain, each with its saved settings. Starts at `position` if
+        that insert is empty, else uses the first empty ones. */
+    bool loadFstIntoChain (int chainId, int position, const juce::File&, juce::String& message);
     /** Records a sampler edit that already happened (state before it given). */
     void recordSamplerEdit (int slot, const juce::String& name, std::unique_ptr<juce::XmlElement> before);
     std::unique_ptr<juce::XmlElement> snapshotSlot (int slot);

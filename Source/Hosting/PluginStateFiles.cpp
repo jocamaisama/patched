@@ -164,62 +164,11 @@ Parsed parseFxp (const juce::MemoryBlock& data)
 }
 
 //==============================================================================
-Parsed parseFst (const juce::MemoryBlock& data)
+static Parsed parseFstPlugin (const juce::uint8* pluginData, size_t pluginDataSize, const juce::String& displayName)
 {
     Parsed p;
     p.format = "fst";
-    const auto* d = static_cast<const juce::uint8*> (data.getData());
-    const auto size = data.getSize();
-
-    // FL files: "FLhd" header, then "FLdt" with a stream of events.
-    size_t pos = 0, end = size;
-    if (size >= 8 && std::memcmp (d, "FLhd", 4) == 0)
-    {
-        pos = 8 + readU32LE (d + 4);
-        if (pos + 8 <= size && std::memcmp (d + pos, "FLdt", 4) == 0)
-        {
-            end = juce::jmin (size, pos + 8 + (size_t) readU32LE (d + pos + 4));
-            pos += 8;
-        }
-    }
-
-    const juce::uint8* pluginData = nullptr;
-    size_t pluginDataSize = 0;
-    juce::String displayName;
-
-    while (pos < end)
-    {
-        const int id = d[pos++];
-        if (id < 64)        { pos += 1; continue; }
-        if (id < 128)       { pos += 2; continue; }
-        if (id < 192)       { pos += 4; continue; }
-
-        size_t length = 0;
-        int shift = 0;
-        while (pos < end)
-        {
-            const auto b = d[pos++];
-            length |= (size_t) (b & 0x7f) << shift;
-            shift += 7;
-            if ((b & 0x80) == 0 || shift > 28)
-                break;
-        }
-        if (pos + length > end)
-            break;
-
-        if (id == 213)   // plugin data
-        {
-            pluginData = d + pos;
-            pluginDataSize = length;
-        }
-        else if (id == 203 && length > 0)   // the name shown in FL
-        {
-            displayName = (length >= 2 && d[pos + 1] == 0) ? juce::String (juce::CharPointer_UTF16 (reinterpret_cast<const juce::CharPointer_UTF16::CharType*> (d + pos)), length / 2)
-                                                           : juce::String::fromUTF8 (reinterpret_cast<const char*> (d + pos), (int) length);
-            displayName = displayName.trimCharactersAtEnd (juce::String::charToString (0)).trim();
-        }
-        pos += length;
-    }
+    p.displayName = displayName;
 
     if (pluginData == nullptr || pluginDataSize < 4)
     {
@@ -231,11 +180,16 @@ Parsed parseFst (const juce::MemoryBlock& data)
     // { id (4 bytes), size (8 bytes), data }. FL's own plugins don't use this layout.
     if (! readRecords (pluginData + 4, pluginDataSize - 4, [&p] (juce::uint32 recordId, const juce::uint8* rec, size_t recordSize)
         {
+            auto text = [&] { return juce::String::fromUTF8 (reinterpret_cast<const char*> (rec), (int) recordSize)
+                                         .trimCharactersAtEnd (juce::String::charToString (0)).trim(); };
             switch (recordId)
             {
+                case 51: if (recordSize == 4) p.vst2UniqueId = (int) readU32LE (rec); break;
                 case 52: if (recordSize == 16) p.vst3Guid.replaceAll (rec, 16); break;
                 case 53: p.component.replaceAll (rec, recordSize); break;
-                case 54: p.pluginName = juce::String::fromUTF8 (reinterpret_cast<const char*> (rec), (int) recordSize).trim(); break;
+                case 54: p.pluginName = text(); break;
+                case 55: p.pluginPath = text(); break;
+                case 56: p.vendor = text(); break;
                 default: break;
             }
         }))
@@ -279,6 +233,92 @@ Parsed parseFst (const juce::MemoryBlock& data)
     if (p.component.isEmpty())
         p.error = "No plugin state found in this .fst";
     return p;
+}
+
+std::vector<Parsed> parseFstAll (const juce::MemoryBlock& data)
+{
+    std::vector<Parsed> result;
+    const auto* d = static_cast<const juce::uint8*> (data.getData());
+    const auto size = data.getSize();
+
+    // FL files: "FLhd" header, then "FLdt" with a stream of events.
+    size_t pos = 0, end = size;
+    if (size >= 8 && std::memcmp (d, "FLhd", 4) == 0)
+    {
+        pos = 8 + readU32LE (d + 4);
+        if (pos + 8 <= size && std::memcmp (d + pos, "FLdt", 4) == 0)
+        {
+            end = juce::jmin (size, pos + 8 + (size_t) readU32LE (d + pos + 4));
+            pos += 8;
+        }
+    }
+
+    juce::String displayName;
+
+    while (pos < end)
+    {
+        const int id = d[pos++];
+        if (id < 64)        { pos += 1; continue; }
+        if (id < 128)       { pos += 2; continue; }
+        if (id < 192)       { pos += 4; continue; }
+
+        size_t length = 0;
+        int shift = 0;
+        while (pos < end)
+        {
+            const auto b = d[pos++];
+            length |= (size_t) (b & 0x7f) << shift;
+            shift += 7;
+            if ((b & 0x80) == 0 || shift > 28)
+                break;
+        }
+        if (pos + length > end)
+            break;
+
+        if (id == 212)        // a new plugin starts (mixer tracks hold several)
+        {
+            displayName = {};
+        }
+        else if (id == 213)   // plugin data
+        {
+            result.push_back (parseFstPlugin (d + pos, length, displayName));
+            displayName = {};
+        }
+        else if (id == 203 && length > 0)   // the name shown in FL
+        {
+            displayName = (length >= 2 && d[pos + 1] == 0) ? juce::String (juce::CharPointer_UTF16 (reinterpret_cast<const juce::CharPointer_UTF16::CharType*> (d + pos)), length / 2)
+                                                           : juce::String::fromUTF8 (reinterpret_cast<const char*> (d + pos), (int) length);
+            displayName = displayName.trimCharactersAtEnd (juce::String::charToString (0)).trim();
+        }
+        pos += length;
+    }
+
+    return result;
+}
+
+std::vector<Parsed> parseFstAll (const juce::File& file)
+{
+    juce::MemoryBlock data;
+    if (! file.loadFileAsData (data))
+        return {};
+    return parseFstAll (data);
+}
+
+Parsed parseFst (const juce::MemoryBlock& data)
+{
+    auto all = parseFstAll (data);
+    if (all.empty())
+    {
+        Parsed p;
+        p.format = "fst";
+        p.error = "No plugin state found in this .fst";
+        return p;
+    }
+    // A mixer-track file dropped on one effect: use the first plugin that parsed.
+    for (auto& p : all)
+        if (p.ok())
+            return std::move (p);
+    return std::move (all.front());
 }
 
 //==============================================================================

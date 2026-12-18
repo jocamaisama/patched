@@ -19,6 +19,9 @@ struct Parsed
     juce::String vst3ClassId;                // 32 hex characters, when the file names its plugin
     juce::MemoryBlock vst3Guid;              // 16 raw bytes (from .fst)
     juce::String pluginName;
+    juce::String displayName;                // .fst: the name FL showed ("Vendor - Plugin")
+    juce::String vendor, pluginPath;         // .fst: where the plugin was on the machine that saved it
+    int vst2UniqueId = 0;                    // .fst: set when FL hosted the VST2 version
     std::vector<float> parameters;           // .fxp parameter lists (no chunk)
     juce::MemoryBlock raw;                   // the whole .fxp file (VST2 plugins read it directly)
     juce::String error;
@@ -33,6 +36,9 @@ Parsed parse (const juce::File&);
 Parsed parseVstPreset (const juce::MemoryBlock&);
 Parsed parseFxp (const juce::MemoryBlock&);
 Parsed parseFst (const juce::MemoryBlock&);
+/** Every plugin in an .fst. A saved FL mixer track holds one per effect slot, in slot order. */
+std::vector<Parsed> parseFstAll (const juce::MemoryBlock&);
+std::vector<Parsed> parseFstAll (const juce::File&);
 
 /** JUCE's uniqueId for a VST3 class, from the class ID as hex text. */
 int uniqueIdForClassId (const juce::String& hex32);

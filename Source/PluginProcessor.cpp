@@ -235,6 +235,7 @@ void PatchedProcessor::installPlugin (int slot, std::unique_ptr<juce::AudioPlugi
 
 void PatchedProcessor::loadPluginIntoSlot (int slot, const juce::PluginDescription& desc, LoadCallback onDone)
 {
+    host.noteUsed (desc);
     performSlotChange (slot, "Load " + desc.name, [&] { loadPluginIntoSlot (slot, desc, {}, nullptr, std::move (onDone)); });
 }
 
@@ -386,6 +387,7 @@ void PatchedProcessor::installEffect (int chainId, InsertSlot& insert, std::uniq
 
 void PatchedProcessor::loadEffect (int chainId, int position, const juce::PluginDescription& desc, LoadCallback onDone)
 {
+    host.noteUsed (desc);
     auto before = snapshotChain (chainId);
     loadEffectInternal (chainId, position, desc, {}, nullptr, std::move (onDone));
     recordChainChange (chainId, "Load " + desc.name, std::move (before));
@@ -1155,6 +1157,93 @@ bool PatchedProcessor::loadStateFileIntoInsert (int chainId, int position, const
     const bool ok = pluginstate::apply (*plugin, parsed, message);
     recordChainChange (chainId, "Load " + file.getFileName(), std::move (before));
     return ok;
+}
+
+bool PatchedProcessor::loadFstIntoChain (int chainId, int position, const juce::File& file, juce::String& message)
+{
+    auto* chain = getChain (chainId);
+    if (chain == nullptr)
+        return false;
+
+    auto entries = pluginstate::parseFstAll (file);
+    if (entries.empty())
+    {
+        message = "No plugins found in " + file.getFileName();
+        return false;
+    }
+
+    // Empty inserts to fill, in chain order, starting at the one it was dropped on.
+    juce::Array<int> free;
+    auto isFree = [chain] (int p) { auto& i = chain->getInsert (p); return ! i.hasPlugin() && i.missingPluginXml == nullptr; };
+    if (juce::isPositiveAndBelow (position, EffectChain::numInserts) && isFree (position))
+        for (int p = position; p < EffectChain::numInserts; ++p)
+            if (isFree (p)) free.add (p);
+    for (int p = 0; p < EffectChain::numInserts; ++p)
+        if (isFree (p)) free.addIfNotAlreadyThere (p);
+
+    juce::StringArray loaded, notFound, unreadable;
+    struct Job { int position; juce::PluginDescription desc; std::shared_ptr<pluginstate::Parsed> state; };
+    std::vector<Job> jobs;
+
+    for (auto& entry : entries)
+    {
+        auto shownName = entry.displayName.fromFirstOccurrenceOf (" - ", false, false);   // "Waves - S1 Imager" -> "S1 Imager"
+        if (shownName.isEmpty())
+            shownName = entry.pluginName.isNotEmpty() ? entry.pluginName : entry.displayName;
+
+        if (! entry.ok())
+        {
+            unreadable.add (shownName.isNotEmpty() ? shownName : juce::String ("an FL plugin"));
+            continue;
+        }
+
+        auto desc = host.findForState (entry.vst3Guid, entry.vst2UniqueId, entry.pluginPath,
+                                       { shownName, entry.pluginName, entry.displayName });
+        if (! desc)
+        {
+            notFound.add (shownName);
+            continue;
+        }
+        if ((int) jobs.size() >= free.size())
+        {
+            notFound.add (shownName + " (no free insert)");
+            continue;
+        }
+
+        jobs.push_back ({ free[(int) jobs.size()], *desc, std::make_shared<pluginstate::Parsed> (std::move (entry)) });
+        loaded.add (shownName);
+    }
+
+    if (! jobs.empty())
+    {
+        beginUndoStep ("Load " + file.getFileName());
+        auto before = snapshotChain (chainId);
+
+        for (auto& job : jobs)
+        {
+            host.noteUsed (job.desc);
+            loadEffectInternal (chainId, job.position, job.desc, {}, nullptr,
+                [this, alive = std::weak_ptr<int> (lifetimeToken), chainId, pos = job.position, state = job.state] (const juce::String& error)
+                {
+                    if (alive.expired() || error.isNotEmpty())
+                        return;
+                    if (auto* c = getChain (chainId))
+                        if (auto* plugin = c->getInsert (pos).getPlugin())
+                        {
+                            juce::String applyMessage;
+                            pluginstate::apply (*plugin, *state, applyMessage);   // best effort: the plugin stays loaded either way
+                        }
+                });
+        }
+        recordChainChange (chainId, "Load " + file.getFileName(), std::move (before));
+    }
+
+    message = loaded.isEmpty() ? juce::String() : "Loading " + loaded.joinIntoString (", ");
+    if (! notFound.isEmpty())
+        message << (message.isEmpty() ? "" : ". ") << "Not found here: " << notFound.joinIntoString (", ");
+    if (! unreadable.isEmpty())
+        message << (message.isEmpty() ? "" : ". ") << "FL's own plugins can't load: " << unreadable.joinIntoString (", ");
+    return ! jobs.empty();
 }
 
 void PatchedProcessor::recordSamplerEdit (int slot, const juce::String& name, std::unique_ptr<juce::XmlElement> beforeXml)

@@ -1,13 +1,14 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "PluginPicker.h"
 
 namespace patched
 {
 
-/** The Browser tab: scan for plugins and load them into the first free slot. */
+/** The Plugin Scanner tab: scan for plugins, search the scanned list, choose
+    extra scan folders, and retry plugins the safe scan skipped. */
 class BrowserView : public juce::Component,
-                    private juce::ListBoxModel,
                     private juce::ChangeListener
 {
 public:
@@ -18,21 +19,25 @@ public:
     void resized() override;
 
 private:
-    int getNumRows() override;
-    void paintListBoxItem (int row, juce::Graphics&, int width, int height, bool selected) override;
-    void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
 
-    void rebuildList();
+    void updateStatus();
     void startScan();
     void loadSelected();
+    void loadIntoFreeSlot (const juce::PluginDescription&);
+    void showFolders();
+    void showSkipped();
+
+    class FoldersPanel;
+    class SkippedPanel;
 
     PatchedProcessor& processor;
-    juce::Array<juce::PluginDescription> plugins;
+    PluginPicker picker;
 
-    juce::TextButton scanButton { "Scan plugins" }, loadButton { "Load into free slot" };
-    juce::ListBox list { "plugins", this };
+    juce::TextButton scanButton { "Scan plugins" }, loadButton { "Load into free slot" },
+                     foldersButton { "Scan folders..." }, skippedButton { "Skipped" };
     juce::String status;
+    std::unique_ptr<juce::FileChooser> chooser;
 };
 
 } // namespace patched

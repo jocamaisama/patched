@@ -1,4 +1,5 @@
 #include "SlotFaceplate.h"
+#include "PluginPicker.h"
 #include "SamplerEditor.h"
 #include "Parameters.h"
 #include "RackLookAndFeel.h"
@@ -260,40 +261,22 @@ void SlotFaceplate::timerCallback()
 
 void SlotFaceplate::showLoadMenu()
 {
-    juce::PopupMenu menu;
-    const auto instruments = processor.getHost().getInstruments();
+    juce::Component::SafePointer<SlotFaceplate> safe (this);
 
-    constexpr int sampleItem = 100000;
-    menu.addItem (sampleItem, processor.getSampler (index) != nullptr ? "Load sample..." : "Sampler: load a sample...");
-    menu.addSeparator();
+    std::vector<PluginPicker::Action> actions;
+    actions.push_back ({ processor.getSampler (index) != nullptr ? "Load sample..." : "Sampler: load a sample...",
+                         [safe] { if (safe != nullptr) safe->chooseSample(); } });
 
-    if (instruments.isEmpty())
-        menu.addItem (-1, "No instruments found: scan in the Plugin Scanner tab", false);
-
-    std::map<juce::String, juce::PopupMenu> byVendor;
-    for (int i = 0; i < instruments.size(); ++i)
-        byVendor[instruments[i].manufacturerName.isEmpty() ? juce::String ("Unknown") : instruments[i].manufacturerName]
-            .addItem (i + 1, PluginHost::menuName (instruments[i]));
-
-    for (auto& [vendor, sub] : byVendor)
-        menu.addSubMenu (vendor, sub);
-
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (loadButton),
-        [safe = juce::Component::SafePointer<SlotFaceplate> (this), instruments] (int result)
+    PluginPicker::showPopup (processor.getHost(), PluginPicker::Kind::instruments, loadButton,
+        [safe] (const juce::PluginDescription& desc)
         {
-            if (safe == nullptr || result <= 0)
+            if (safe == nullptr)
                 return;
-
-            if (result == sampleItem)
-            {
-                safe->chooseSample();
-                return;
-            }
 
             safe->statusText = "LOADING...";
             safe->repaint();
 
-            safe->processor.loadPluginIntoSlot (safe->index, instruments[result - 1],
+            safe->processor.loadPluginIntoSlot (safe->index, desc,
                 [safe] (const juce::String& error)
                 {
                     if (safe != nullptr)
@@ -302,7 +285,8 @@ void SlotFaceplate::showLoadMenu()
                         safe->refresh();
                     }
                 });
-        });
+        },
+        std::move (actions));
 }
 
 void SlotFaceplate::showPluginWindow()

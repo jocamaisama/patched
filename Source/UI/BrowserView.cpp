@@ -57,7 +57,11 @@ void BrowserView::startScan()
             if (safe == nullptr) return;
             safe->scanButton.setEnabled (true);
             safe->rebuildList();
-            safe->status = "Scan finished: " + juce::String (numFound) + " plugins. Plugins that crashed are blocklisted.";
+            const auto skipped = safe->processor.getHost().getLastSkipped();
+            safe->status = "Scan finished: " + juce::String (numFound) + " plugins."
+                           + (skipped.isEmpty() ? juce::String()
+                                                : " Skipped " + juce::String (skipped.size()) + " that crashed or hung: "
+                                                      + skipped.joinIntoString (", "));
             safe->repaint();
         });
 }

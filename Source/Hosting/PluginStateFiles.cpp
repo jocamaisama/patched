@@ -122,6 +122,7 @@ Parsed parseFxp (const juce::MemoryBlock& data)
 {
     Parsed p;
     p.format = "fxp";
+    p.raw = data;
     const auto* d = static_cast<const juce::uint8*> (data.getData());
     const auto size = data.getSize();
 
@@ -339,9 +340,22 @@ bool apply (juce::AudioPluginInstance& plugin, const Parsed& parsed, juce::Strin
         return false;
     }
 
+    // VST2 plugins take .fxp files and chunks directly.
+    if (auto* vst2 = plugin.getVSTClient())
+    {
+        if (dryRun)
+            return true;
+        const auto& data = parsed.format == "fxp" ? parsed.raw : parsed.component;
+        const juce::Span<const std::byte> span (static_cast<const std::byte*> (data.getData()), data.getSize());
+        const bool ok = parsed.format == "fxp" ? vst2->loadFromFXBFile (span) : vst2->setChunkData (span, true);
+        message = ok ? "Loaded the " + label + " into " + plugin.getName() + "."
+                     : plugin.getName() + " didn't accept that " + label + ".";
+        return ok;
+    }
+
     if (parsed.parameters.empty() && desc.pluginFormatName != "VST3")
     {
-        message = label + " files can only be loaded into VST3 plugins.";
+        message = label + " files can only be loaded into VST3 and VST2 plugins.";
         return false;
     }
     if (dryRun)

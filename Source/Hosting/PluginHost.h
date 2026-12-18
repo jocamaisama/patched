@@ -9,10 +9,11 @@ namespace patched
 
 /** Finds, lists and creates third-party plugins.
 
-    Phase 0 scans on a background thread inside this process, with JUCE's
-    "dead man's pedal": if a plugin crashes the scan, it is blocklisted on the
-    next run instead of crashing again. Phase 1 moves scanning into a separate
-    child process so a crash never reaches the DAW at all.
+    Scanning happens on a background thread. Each plugin file is opened in a
+    separate helper program ("PatchedScanner", shipped next to the plugin), so a
+    plugin that crashes or hangs while being scanned is skipped and blocklisted
+    instead of taking the DAW down. Without the helper it falls back to scanning
+    in this process with JUCE's "dead man's pedal".
 */
 class PluginHost : private juce::ChangeListener
 {
@@ -30,7 +31,9 @@ public:
     /** Name for menus: adds "(AU)" to Audio Units so they can be told apart from the VST3 of the same plugin. */
     static juce::String menuName (const juce::PluginDescription& d)
     {
-        return d.pluginFormatName == "AudioUnit" ? d.name + " (AU)" : d.name;
+        return d.pluginFormatName == "AudioUnit" ? d.name + " (AU)"
+             : d.pluginFormatName == "VST"       ? d.name + " (VST2)"
+                                                 : d.name;
     }
 
     std::optional<juce::PluginDescription> findByIdentifier (const juce::String& identifierString) const;
@@ -43,6 +46,10 @@ public:
     void startScan (ProgressCallback onProgress, DoneCallback onDone);
     bool isScanning() const noexcept;
     void cancelScan();
+    /** Plugins the last scan skipped because they crashed or hung. */
+    juce::StringArray getLastSkipped() const   { return lastSkipped; }
+    /** The out-of-process scanner, if it was installed next to the plugin. */
+    static juce::File findScannerHelper();
 
     //==============================================================================
     using CreateCallback = std::function<void (std::unique_ptr<juce::AudioPluginInstance>, const juce::String& error)>;
@@ -62,6 +69,7 @@ private:
     juce::AudioPluginFormatManager formatManager;
     juce::KnownPluginList knownPlugins;
     std::unique_ptr<ScanThread> scanThread;
+    juce::StringArray lastSkipped;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginHost)
 };

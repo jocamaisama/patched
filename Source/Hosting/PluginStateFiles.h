@@ -20,6 +20,7 @@ struct Parsed
     juce::MemoryBlock vst3Guid;              // 16 raw bytes (from .fst)
     juce::String pluginName;
     std::vector<float> parameters;           // .fxp parameter lists (no chunk)
+    juce::MemoryBlock raw;                   // the whole .fxp file (VST2 plugins read it directly)
     juce::String error;
 
     bool ok() const   { return error.isEmpty(); }

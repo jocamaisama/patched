@@ -14,6 +14,7 @@ PatchedEditor::PatchedEditor (PatchedProcessor& p)
       keyboard (p.getKeyboardState(), juce::MidiKeyboardComponent::horizontalKeyboard)
 {
     setLookAndFeel (&lookAndFeel);
+    pluginWindows.findSavedBounds = [&p] (const juce::AudioProcessor* plugin) { return p.findWindowBounds (plugin); };
 
     const auto tabColour = juce::Colour (0xff1f2024);
     tabs.addTab ("Rack",       tabColour, new RackView (p), true);

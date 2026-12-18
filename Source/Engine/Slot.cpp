@@ -210,6 +210,7 @@ void Slot::render (juce::MidiBuffer& routedMidi, juce::AudioBuffer<float>& outpu
 
     const auto startTicks = juce::Time::getHighResolutionTicks();
     plugin->processBlock (block, routedMidi);
+    latency.store (juce::jmax (0, plugin->getLatencySamples()), std::memory_order_relaxed);
     const double seconds = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - startTicks);
     const float load = (float) (seconds * sampleRate / juce::jmax (1, numSamples));
     const float previous = cpuLoad.load (std::memory_order_relaxed);

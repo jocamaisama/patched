@@ -76,6 +76,7 @@ PatchedProcessor::PatchedProcessor()
 
 PatchedProcessor::~PatchedProcessor()
 {
+    cancelPendingUpdate();
     for (auto* p : AudioProcessor::getParameters())
         p->removeListener (this);
     undoManager.clearUndoHistory();
@@ -127,6 +128,17 @@ void PatchedProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     hostPlayHead.source = getPlayHead();   // hosted plugins see the DAW's tempo and transport through this
     modulation.process (numSamples, getPlayHead(), noteStarted);
     engine.process (buffer, midi);
+
+    if (const int latency = engine.getTotalLatency(); latency != reportedLatency)
+    {
+        reportedLatency = latency;
+        triggerAsyncUpdate();
+    }
+}
+
+void PatchedProcessor::handleAsyncUpdate()
+{
+    setLatencySamples (engine.getTotalLatency());
 }
 
 bool PatchedProcessor::scanIncomingMidi (const juce::MidiBuffer& midi) noexcept
@@ -231,6 +243,9 @@ void PatchedProcessor::loadPluginIntoSlot (int slot, const juce::PluginDescripti
 {
     JUCE_ASSERT_MESSAGE_THREAD
     jassert (slot >= 0 && slot < RackEngine::numSlots);
+
+    if (fallbackXml != nullptr && fallbackXml->hasAttribute ("window"))
+        engine.getSlot (slot).windowBounds = fallbackXml->getStringAttribute ("window");
 
     const int generation = ++loadGeneration[(size_t) slot];
     const double sr = getSampleRate() > 0 ? getSampleRate() : 44100.0;
@@ -384,6 +399,8 @@ void PatchedProcessor::loadEffectInternal (int chainId, int position, const juce
         return;
 
     auto* insert = &chain->getInsert (position);
+    if (fallbackXml != nullptr && fallbackXml->hasAttribute ("window"))
+        insert->windowBounds = fallbackXml->getStringAttribute ("window");
     const int generation = ++insertGeneration[insert];
     const double sr = getSampleRate() > 0 ? getSampleRate() : 44100.0;
     const int bs = getBlockSize() > 0 ? getBlockSize() : 512;
@@ -497,6 +514,33 @@ void PatchedProcessor::restoreChain (int targetChainId, const juce::XmlElement& 
     }
 
     listeners.call ([targetChainId] (Listener& l) { l.effectsChanged (targetChainId); });
+}
+
+juce::String* PatchedProcessor::findWindowBounds (const juce::AudioProcessor* plugin)
+{
+    JUCE_ASSERT_MESSAGE_THREAD
+    if (plugin == nullptr)
+        return nullptr;
+
+    for (int i = 0; i < RackEngine::numSlots; ++i)
+        if (engine.getSlot (i).getPlugin() == plugin)
+            return &engine.getSlot (i).windowBounds;
+
+    auto searchChain = [plugin] (EffectChain& chain) -> juce::String*
+    {
+        for (int p = 0; p < EffectChain::numInserts; ++p)
+            if (chain.getInsert (p).getPlugin() == plugin)
+                return &chain.getInsert (p).windowBounds;
+        return nullptr;
+    };
+
+    for (int i = 0; i < RackEngine::numSlots; ++i)
+        if (auto* b = searchChain (engine.getInserts (i)))
+            return b;
+    for (int b = 0; b < RackEngine::numBuses; ++b)
+        if (auto* r = searchChain (engine.getBusInserts (b)))
+            return r;
+    return searchChain (engine.getMasterInserts());
 }
 
 //==============================================================================

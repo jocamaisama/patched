@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <map>
+#include <optional>
 
 namespace patched
 {
@@ -14,14 +15,28 @@ namespace patched
 class PluginWindow : public juce::DocumentWindow
 {
 public:
-    PluginWindow (juce::AudioPluginInstance&, std::function<void()> onClose);
+    /** `savedBounds` (optional) is where the window was last left; it is updated as the window moves. */
+    PluginWindow (juce::AudioPluginInstance&, std::function<void()> onClose,
+                  std::function<juce::String*()> savedBounds = {});
     ~PluginWindow() override;
 
     void closeButtonPressed() override   { if (onClose) onClose(); }
     int getDesktopWindowStyleFlags() const override;
+    void moved() override     { DocumentWindow::moved();   rememberBounds(); }
+    void resized() override   { DocumentWindow::resized(); rememberBounds(); }
+
+    /** "name|x y w h" <-> bounds. Restoring only happens for the same plugin and if
+        the spot is still on a connected screen. */
+    static juce::String encodeBounds (const juce::String& pluginName, juce::Rectangle<int>);
+    static std::optional<juce::Rectangle<int>> decodeBounds (const juce::String& saved, const juce::String& pluginName);
 
 private:
+    void rememberBounds();
+
     std::function<void()> onClose;
+    std::function<juce::String*()> boundsStore;
+    juce::String pluginName;
+    bool restoring = true;
 };
 
 /** Owns every plugin window of one PATCHED editor: at most one per plugin.
@@ -30,6 +45,9 @@ class PluginWindows
 {
 public:
     PluginWindows() = default;
+
+    /** Finds where a plugin's window position is kept (set by the editor). */
+    std::function<juce::String* (const juce::AudioProcessor*)> findSavedBounds;
     ~PluginWindows()   { closeAll(); }
 
     void show (juce::AudioPluginInstance&);

@@ -329,6 +329,125 @@ struct EffectChainTests : juce::UnitTest
 };
 
 //==============================================================================
+namespace
+{
+    /** A stand-in effect that only delays its input, reporting that delay as latency
+        (like a lookahead limiter). */
+    class DelayEffect : public juce::AudioPluginInstance
+    {
+    public:
+        explicit DelayEffect (int samples)
+            : AudioPluginInstance (BusesProperties().withInput ("In", juce::AudioChannelSet::stereo())
+                                                    .withOutput ("Out", juce::AudioChannelSet::stereo())),
+              delaySamples (samples)
+        {
+            setLatencySamples (samples);
+        }
+
+        void fillInPluginDescription (juce::PluginDescription& d) const override   { d.name = getName(); }
+        const juce::String getName() const override              { return "Delay " + juce::String (delaySamples); }
+        void prepareToPlay (double, int) override                { line.allocate (4096); }
+        void releaseResources() override                         {}
+        void processBlock (juce::AudioBuffer<float>& b, juce::MidiBuffer&) override
+        {
+            line.process (b.getWritePointer (0), b.getWritePointer (1), b.getNumSamples(), delaySamples);
+        }
+        using AudioProcessor::processBlock;
+        double getTailLengthSeconds() const override             { return 0; }
+        bool acceptsMidi() const override                        { return false; }
+        bool producesMidi() const override                       { return false; }
+        juce::AudioProcessorEditor* createEditor() override      { return nullptr; }
+        bool hasEditor() const override                          { return false; }
+        int getNumPrograms() override                            { return 1; }
+        int getCurrentProgram() override                         { return 0; }
+        void setCurrentProgram (int) override                    {}
+        const juce::String getProgramName (int) override         { return {}; }
+        void changeProgramName (int, const juce::String&) override {}
+        void getStateInformation (juce::MemoryBlock&) override   {}
+        void setStateInformation (const void*, int) override     {}
+
+    private:
+        const int delaySamples;
+        LatencyDelay line;
+    };
+
+    /** Runs an impulse through the chain and returns where each nonzero sample came out. */
+    std::vector<std::pair<int, float>> impulseResponse (EffectChain& chain, int length)
+    {
+        std::vector<std::pair<int, float>> hits;
+        juce::AudioBuffer<float> b (2, 64);
+        for (int start = 0; start < length; start += 64)
+        {
+            b.clear();
+            if (start == 0)
+                b.setSample (0, 0, 1.0f), b.setSample (1, 0, 1.0f);
+            chain.process (b, 64);
+            for (int i = 0; i < 64; ++i)
+                if (std::abs (b.getSample (0, i)) > 1.0e-6f)
+                    hits.emplace_back (start + i, b.getSample (0, i));
+        }
+        return hits;
+    }
+}
+
+struct LatencyTests : juce::UnitTest
+{
+    LatencyTests() : juce::UnitTest ("Latency compensation", "PATCHED") {}
+
+    void runTest() override
+    {
+        beginTest ("Delay line delays by the asked amount and clears on change");
+        {
+            LatencyDelay d;
+            d.allocate (100);
+            std::array<float, 8> l {}, r {};
+            l[0] = 1.0f; r[1] = 2.0f;
+            d.process (l.data(), r.data(), 8, 3);
+            expectEquals (l[3], 1.0f);
+            expectEquals (r[4], 2.0f);
+            expectEquals (l[0], 0.0f);
+        }
+
+        beginTest ("Series chain latency is the sum");
+        {
+            EffectChain chain;
+            chain.prepare (44100.0, 64);
+            chain.getInsert (0).setPlugin (std::make_unique<DelayEffect> (100));
+            chain.getInsert (1).setPlugin (std::make_unique<DelayEffect> (50));
+            expectEquals (chain.getLatency(), 150);
+            auto hits = impulseResponse (chain, 512);
+            expect (hits.size() == 1 && hits[0].first == 150);
+
+            chain.getInsert (1).bypassed = true;
+            expectEquals (chain.getLatency(), 100);
+        }
+
+        beginTest ("Wet/dry keeps the dry half in time with the wet half");
+        {
+            EffectChain chain;
+            chain.prepare (44100.0, 64);
+            chain.getInsert (0).setPlugin (std::make_unique<DelayEffect> (100));
+            chain.getInsert (0).mix = 0.5f;
+            auto hits = impulseResponse (chain, 512);
+            expect (hits.size() == 1, "one echo-free impulse");
+            expect (! hits.empty() && hits[0].first == 100 && std::abs (hits[0].second - 1.0f) < 1.0e-5f);
+        }
+
+        beginTest ("Parallel branches line up with the slowest");
+        {
+            EffectChain chain;
+            chain.prepare (44100.0, 64);
+            chain.parallel = true;
+            chain.getInsert (0).setPlugin (std::make_unique<DelayEffect> (30));
+            chain.getInsert (1).setPlugin (std::make_unique<DelayEffect> (200));
+            expectEquals (chain.getLatency(), 200);
+            auto hits = impulseResponse (chain, 512);
+            expect (hits.size() == 1 && hits[0].first == 200 && std::abs (hits[0].second - 1.0f) < 1.0e-5f);
+        }
+    }
+};
+
+//==============================================================================
 class ModulationTests : public juce::UnitTest
 {
 public:
@@ -898,6 +1017,7 @@ public:
 
 static AhdsrTests ahdsrTests;
 static EffectChainTests effectChainTests;
+static LatencyTests latencyTests;
 static GainLawTests gainLawTests;
 static LayerRouterTests layerRouterTests;
 static ModulationTests modulationTests;

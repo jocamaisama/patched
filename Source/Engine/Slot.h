@@ -70,6 +70,9 @@ public:
         rack can be saved again without losing it. */
     std::unique_ptr<juce::XmlElement> missingPluginXml;
 
+    /** Where this plugin's window was last placed: "plugin name|x y w h". Message thread. */
+    juce::String windowBounds;
+
     //==============================================================================
     // Audio thread
     /** True if this slot would accept the note, given its key range. */
@@ -88,6 +91,9 @@ public:
     void setPeakLevel (float v) noexcept   { peak.push (v); }
     /** Loudest peak since the last call (for the Effects page meters). */
     float takePeakLevel() noexcept         { return peak.take(); }
+
+    /** Latency the hosted instrument reports, in samples. Any thread. */
+    int getLatency() const noexcept        { return hasPlugin() ? latency.load (std::memory_order_relaxed) : 0; }
 
     /** Share of the real-time budget this slot used, 0..1 (smoothed). */
     float getCpuLoad() const noexcept      { return cpuLoad.load (std::memory_order_relaxed); }
@@ -114,6 +120,7 @@ private:
 
     PeakMeter peak;
     std::atomic<float> cpuLoad { 0.0f };
+    std::atomic<int> latency { 0 };
     std::atomic<bool> occupied { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Slot)

@@ -14,7 +14,8 @@ namespace patched
 {
 
 class PatchedProcessor : public juce::AudioProcessor,
-                         private juce::AudioProcessorParameter::Listener
+                         private juce::AudioProcessorParameter::Listener,
+                         private juce::AsyncUpdater
 {
 public:
     PatchedProcessor();
@@ -173,10 +174,17 @@ public:
     PluginHost& getHost() noexcept                                 { return host; }
     juce::MidiKeyboardState& getKeyboardState() noexcept           { return keyboardState; }
 
+    /** The remembered window position of a loaded plugin (rack or effect), or null. Message thread. */
+    juce::String* findWindowBounds (const juce::AudioProcessor* plugin);
+
     /** For the on-screen pitch and mod wheels. Thread safe. */
     void addUiMidi (const juce::MidiMessage& m);
 
 private:
+    /** Tells the host how late PATCHED's output is, so it can line PATCHED up with other tracks. */
+    void handleAsyncUpdate() override;
+    int reportedLatency = 0;   // audio thread's copy of what was last asked for
+
     juce::UndoManager undoManager { 0, 100 };
     bool applyingUndo = false;
     std::map<juce::AudioProcessorParameter*, float> gestureStartValues;

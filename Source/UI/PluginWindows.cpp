@@ -5,9 +5,12 @@
 namespace patched
 {
 
-PluginWindow::PluginWindow (juce::AudioPluginInstance& plugin, std::function<void()> closeFn)
+PluginWindow::PluginWindow (juce::AudioPluginInstance& plugin, std::function<void()> closeFn,
+                            std::function<juce::String*()> savedBounds)
     : DocumentWindow (plugin.getName(), juce::Colours::black, DocumentWindow::closeButton, false),
-      onClose (std::move (closeFn))
+      onClose (std::move (closeFn)),
+      boundsStore (std::move (savedBounds)),
+      pluginName (plugin.getName())
 {
     setUsingNativeTitleBar (true);
 
@@ -31,8 +34,53 @@ PluginWindow::PluginWindow (juce::AudioPluginInstance& plugin, std::function<voi
     setAlwaysOnTop (true);
     addToDesktop (getDesktopWindowStyleFlags());
     centreWithSize (juce::jmax (200, getWidth()), juce::jmax (100, getHeight()));
+
+    // Put it back where it was last left. A fixed-size editor keeps its own size.
+    if (auto* stored = boundsStore ? boundsStore() : nullptr)
+    {
+        if (auto saved = decodeBounds (*stored, pluginName))
+        {
+            if (isResizable())
+                setBounds (*saved);
+            else
+                setTopLeftPosition (saved->getPosition());
+        }
+    }
+    restoring = false;
+    rememberBounds();
+
     setVisible (true);
     toFront (false);
+}
+
+void PluginWindow::rememberBounds()
+{
+    if (restoring || ! boundsStore || getWidth() <= 0)
+        return;
+    if (auto* stored = boundsStore())
+        *stored = encodeBounds (pluginName, getBounds());
+}
+
+juce::String PluginWindow::encodeBounds (const juce::String& name, juce::Rectangle<int> r)
+{
+    return name.removeCharacters ("|") + "|" + r.toString();
+}
+
+std::optional<juce::Rectangle<int>> PluginWindow::decodeBounds (const juce::String& saved, const juce::String& name)
+{
+    if (! saved.containsChar ('|') || saved.upToLastOccurrenceOf ("|", false, false) != name.removeCharacters ("|"))
+        return std::nullopt;   // a different plugin was in this spot before
+
+    const auto r = juce::Rectangle<int>::fromString (saved.fromLastOccurrenceOf ("|", false, false));
+    if (r.getWidth() < 50 || r.getHeight() < 50)
+        return std::nullopt;
+
+    // Only if the title bar would land on a screen that is still connected.
+    const auto titleBar = r.withHeight (30);
+    for (auto& display : juce::Desktop::getInstance().getDisplays().displays)
+        if (display.userBounds.toNearestInt().getIntersection (titleBar).getWidth() >= 50)
+            return r;
+    return std::nullopt;
 }
 
 PluginWindow::~PluginWindow()
@@ -71,6 +119,11 @@ void PluginWindows::show (juce::AudioPluginInstance& plugin)
             if (! token.expired())
                 close (key);
         });
+    },
+    [this, key]() -> juce::String*
+    {
+        // Looked up each time, so a plugin moved to another slot still finds its entry.
+        return findSavedBounds ? findSavedBounds (key) : nullptr;
     });
 }
 

@@ -4,6 +4,7 @@
 #include <atomic>
 #include <memory>
 #include <juce_audio_processors/juce_audio_processors.h>
+#include "LatencyDelay.h"
 
 namespace patched
 {
@@ -30,13 +31,28 @@ public:
     /** Saved data of an effect that could not be loaded here, kept for re-saving. */
     std::unique_ptr<juce::XmlElement> missingPluginXml;
 
+    /** Where this effect's window was last placed: "plugin name|x y w h". Message thread. */
+    juce::String windowBounds;
+
     /** Processes stereo audio in place (wet/dry applied). Returns false if nothing ran. */
     bool process (juce::AudioBuffer<float>& stereo, int numSamples) noexcept;
 
-    /** Processes `source` into `dest` (fully wet if mix is 1), for parallel chains. */
-    bool processInto (const juce::AudioBuffer<float>& source, juce::AudioBuffer<float>& dest, int numSamples) noexcept;
+    /** Processes `source` into `dest` (fully wet if mix is 1), for parallel chains.
+        The result is delayed so it comes out `alignTo` samples late in total. */
+    bool processInto (const juce::AudioBuffer<float>& source, juce::AudioBuffer<float>& dest, int numSamples, int alignTo = 0) noexcept;
+
+    /** Delay this insert adds to the signal, in samples (0 when bypassed or empty). Any thread. */
+    int getLatency() const noexcept
+    {
+        return bypassed.load (std::memory_order_relaxed) || ! hasPlugin() ? 0 : pluginLatency.load (std::memory_order_relaxed);
+    }
+
+    /** The longest plugin latency that is compensated (about 0.35 s at 48 kHz). */
+    static constexpr int maxLatency = 16383;
 
 private:
+    void mixWithDelayedDry (juce::AudioBuffer<float>& dest, int numSamples) noexcept;
+
     bool runPlugin (const juce::AudioBuffer<float>& in, int numSamples) noexcept;
 
     std::unique_ptr<juce::AudioPluginInstance> plugin;
@@ -44,6 +60,9 @@ private:
     juce::MidiBuffer emptyMidi;
     juce::SpinLock audioLock;
     std::atomic<bool> occupied { false };
+    std::atomic<int> pluginLatency { 0 };
+    LatencyDelay dryDelay;      // keeps the dry part of a wet/dry blend in time with the wet part
+    LatencyDelay branchDelay;   // parallel chains: lines this branch up with the slowest one
     double sampleRate = 44100.0;
     int maxBlockSize = 512;
 };
@@ -78,6 +97,10 @@ public:
     std::atomic<bool> parallel { false };
 
     bool hasAnyEffect() const noexcept;
+
+    /** Total delay of the chain right now: the sum of the inserts in series, the
+        longest one in parallel (shorter branches are delayed to match). */
+    int getLatency() const noexcept;
 
 private:
     std::array<std::unique_ptr<InsertSlot>, numInserts> slots;

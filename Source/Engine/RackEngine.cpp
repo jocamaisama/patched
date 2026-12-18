@@ -46,6 +46,7 @@ void RackEngine::prepare (double newSampleRate, int maximumBlockSize)
         c.inserts->prepare (sampleRate, maximumBlockSize);
         c.left.reset (sampleRate, 0.02);
         c.right.reset (sampleRate, 0.02);
+        c.align.allocate (maxAlignment);
         for (auto& g : c.sendGains)
             g.reset (sampleRate, 0.02);
     }
@@ -55,8 +56,10 @@ void RackEngine::prepare (double newSampleRate, int maximumBlockSize)
         b.buffer.setSize (2, maximumBlockSize);
         b.inserts->prepare (sampleRate, maximumBlockSize);
         b.returnGain.reset (sampleRate, 0.02);
+        b.align.allocate (maxAlignment);
     }
 
+    directAlign.allocate (maxAlignment);
     masterInserts.prepare (sampleRate, maximumBlockSize);
 }
 
@@ -182,6 +185,24 @@ void RackEngine::process (juce::AudioBuffer<float>& buffer, const juce::MidiBuff
     float* outR = buffer.getWritePointer (buffer.getNumChannels() > 1 ? 1 : 0);
     const bool monoOut = buffer.getNumChannels() == 1;
 
+    // Latency compensation: every rack is held back to match the slowest one
+    // (its instrument plus its effects), so layers stay in time with each other.
+    std::array<int, numSlots> rackLatency {};
+    int slowestRack = 0;
+    for (int i = 0; i < numSlots; ++i)
+    {
+        if (! slots[(size_t) i]->hasPlugin())
+            continue;
+        rackLatency[(size_t) i] = slots[(size_t) i]->getLatency() + channels[(size_t) i].inserts->getLatency();
+        slowestRack = juce::jmax (slowestRack, rackLatency[(size_t) i]);
+    }
+    slowestRack = juce::jmin (slowestRack, maxAlignment);
+
+    int slowestBus = 0;
+    for (auto& b : buses)
+        slowestBus = juce::jmax (slowestBus, b.inserts->getLatency());
+    slowestBus = juce::jmin (slowestBus, maxAlignment);
+
     for (int i = 0; i < numSlots; ++i)
     {
         auto& slot = *slots[(size_t) i];
@@ -203,6 +224,8 @@ void RackEngine::process (juce::AudioBuffer<float>& buffer, const juce::MidiBuff
         }
 
         ch.inserts->process (chan, numSamples);
+        ch.align.process (chan.getWritePointer (0), chan.getWritePointer (1), numSamples,
+                          slowestRack - rackLatency[(size_t) i]);
 
         // Fader and equal-power pan, normalised so the centre is unity gain.
         const auto& p = slot.getParams();
@@ -249,11 +272,17 @@ void RackEngine::process (juce::AudioBuffer<float>& buffer, const juce::MidiBuff
         }
     }
 
+    // The direct sum waits for the slowest bus so sends and dry stay together.
+    directAlign.process (outL, monoOut ? nullptr : outR, numSamples, slowestBus);
+
     // Shared send buses: their own inserts, then back into the master.
     for (auto& b : buses)
     {
         juce::AudioBuffer<float> busBlock (b.buffer.getArrayOfWritePointers(), 2, numSamples);
+        const int busLatency = b.inserts->getLatency();
         b.inserts->process (busBlock, numSamples);
+        b.align.process (busBlock.getWritePointer (0), busBlock.getWritePointer (1), numSamples,
+                         slowestBus - busLatency);
         b.returnGain.setTargetValue (dbToGain (b.returnParam));
         b.returnGain.applyGain (busBlock, numSamples);
         b.peak.push (juce::jmax (busBlock.getMagnitude (0, 0, numSamples), busBlock.getMagnitude (1, 0, numSamples)));
@@ -265,6 +294,8 @@ void RackEngine::process (juce::AudioBuffer<float>& buffer, const juce::MidiBuff
 
     if (! monoOut)
         masterInserts.process (buffer, numSamples);
+
+    totalLatency.store (slowestRack + slowestBus + (monoOut ? 0 : masterInserts.getLatency()), std::memory_order_relaxed);
 
     masterGain.setTargetValue (masterGainParam != nullptr ? dbToGain (masterGainParam) : 1.0f);
     masterGain.applyGain (buffer, numSamples);

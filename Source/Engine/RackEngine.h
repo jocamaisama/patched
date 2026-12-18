@@ -6,6 +6,7 @@
 #include "Slot.h"
 #include "PeakMeter.h"
 #include "EffectChain.h"
+#include "LatencyDelay.h"
 
 namespace patched
 {
@@ -46,6 +47,13 @@ public:
     float takeBusPeak (int bus) noexcept              { return buses[(size_t) bus].peak.take(); }
     float takeMasterPeak() noexcept                   { return masterPeak.take(); }
 
+    /** Total delay PATCHED adds after lining everything up, in samples, as of the
+        last block. The processor reports this to the host. Any thread. */
+    int getTotalLatency() const noexcept    { return totalLatency.load (std::memory_order_relaxed); }
+
+    /** The longest delay that is lined up between racks, and between buses. */
+    static constexpr int maxAlignment = 32767;
+
     double getSampleRate() const noexcept   { return sampleRate; }
     int getMaxBlockSize() const noexcept    { return maxBlockSize; }
 
@@ -64,6 +72,7 @@ private:
         std::unique_ptr<EffectChain> inserts = std::make_unique<EffectChain>();
         juce::SmoothedValue<float> left, right;
         std::array<juce::SmoothedValue<float>, numBuses> sendGains;
+        LatencyDelay align;   // holds this rack back so it lines up with the slowest rack
     };
 
     struct Bus
@@ -73,6 +82,7 @@ private:
         std::atomic<float>* returnParam = nullptr;
         juce::SmoothedValue<float> returnGain;
         PeakMeter peak;
+        LatencyDelay align;   // holds this bus back so it lines up with the slowest bus
     };
 
     std::array<std::unique_ptr<Slot>, numSlots> slots;
@@ -80,6 +90,8 @@ private:
     std::array<Bus, numBuses> buses;
     EffectChain masterInserts;
     PeakMeter masterPeak;
+    LatencyDelay directAlign;   // the racks' direct-to-master sum, lined up with the bus returns
+    std::atomic<int> totalLatency { 0 };
     std::array<juce::MidiBuffer, numSlots> routed;
     LayerRouter router;
     /** The octave shift each held note was started with, so its note-off matches

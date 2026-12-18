@@ -389,7 +389,7 @@ public:
         g.setFont (juce::FontOptions (9.5f, juce::Font::bold));
         g.drawText ("INSERTS", insertsArea.withY (insertsArea.getY() - 13).withHeight (12), juce::Justification::centredLeft);
 
-        if (auto* i = bigMix.isVisible() ? selectedInsert() : nullptr)
+        if (bigMix.isVisible() && selectedInsert() != nullptr)
         {
             g.drawText ("MIX", mixLabelArea, juce::Justification::centredTop);
             g.setColour (juce::Colour (0xff59c8ff).withAlpha (0.25f));

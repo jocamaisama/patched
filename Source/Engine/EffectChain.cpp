@@ -45,10 +45,20 @@ std::unique_ptr<juce::AudioPluginInstance> InsertSlot::setPlugin (std::unique_pt
         missingPluginXml.reset();
     }
 
+    LatencyDelay newDry, newBranch;
+    if (newPlugin != nullptr)
+    {
+        newDry.allocate (maxLatency);
+        newBranch.allocate (maxLatency);
+    }
+
     {
         const juce::SpinLock::ScopedLockType lock (audioLock);
         std::swap (plugin, newPlugin);
         std::swap (scratch, newScratch);
+        std::swap (dryDelay, newDry);
+        std::swap (branchDelay, newBranch);
+        pluginLatency.store (plugin != nullptr ? juce::jlimit (0, maxLatency, plugin->getLatencySamples()) : 0);
         occupied.store (plugin != nullptr, std::memory_order_release);
     }
 
@@ -69,6 +79,8 @@ bool InsertSlot::runPlugin (const juce::AudioBuffer<float>& in, int numSamples) 
 
     emptyMidi.clear();
     plugin->processBlock (block, emptyMidi);
+    // Plugins may change their latency at any time (a limiter's lookahead, say).
+    pluginLatency.store (juce::jlimit (0, maxLatency, plugin->getLatencySamples()), std::memory_order_relaxed);
 
     // A mono effect feeds both sides.
     if (plugin->getTotalNumOutputChannels() == 1 && block.getNumChannels() > 1)
@@ -87,19 +99,31 @@ bool InsertSlot::process (juce::AudioBuffer<float>& stereo, int numSamples) noex
         return false;
 
     runPlugin (stereo, numSamples);
+    mixWithDelayedDry (stereo, numSamples);
+    return true;
+}
+
+void InsertSlot::mixWithDelayedDry (juce::AudioBuffer<float>& dest, int numSamples) noexcept
+{
+    // `dest` holds the dry input; the plugin's output is in scratch.
+    // The dry part is delayed by the plugin's latency so both halves of the blend line up.
+    dryDelay.process (dest.getWritePointer (0), dest.getWritePointer (1), numSamples,
+                      pluginLatency.load (std::memory_order_relaxed));
 
     const float wet = juce::jlimit (0.0f, 1.0f, (mixEffective != nullptr ? *mixEffective : mix).load (std::memory_order_relaxed));
     for (int ch = 0; ch < 2; ++ch)
     {
-        auto* d = stereo.getWritePointer (ch);
+        auto* d = dest.getWritePointer (ch);
         const auto* w = scratch.getReadPointer (juce::jmin (ch, scratch.getNumChannels() - 1));
-        for (int i = 0; i < numSamples; ++i)
-            d[i] = d[i] * (1.0f - wet) + w[i] * wet;
+        if (wet >= 1.0f)
+            juce::FloatVectorOperations::copy (d, w, numSamples);
+        else
+            for (int i = 0; i < numSamples; ++i)
+                d[i] = d[i] * (1.0f - wet) + w[i] * wet;
     }
-    return true;
 }
 
-bool InsertSlot::processInto (const juce::AudioBuffer<float>& source, juce::AudioBuffer<float>& dest, int numSamples) noexcept
+bool InsertSlot::processInto (const juce::AudioBuffer<float>& source, juce::AudioBuffer<float>& dest, int numSamples, int alignTo) noexcept
 {
     if (bypassed.load (std::memory_order_relaxed))
         return false;
@@ -109,16 +133,11 @@ bool InsertSlot::processInto (const juce::AudioBuffer<float>& source, juce::Audi
         return false;
 
     runPlugin (source, numSamples);
-
-    const float wet = juce::jlimit (0.0f, 1.0f, (mixEffective != nullptr ? *mixEffective : mix).load (std::memory_order_relaxed));
     for (int ch = 0; ch < 2; ++ch)
-    {
-        auto* d = dest.getWritePointer (ch);
-        const auto* s = source.getReadPointer (ch);
-        const auto* w = scratch.getReadPointer (juce::jmin (ch, scratch.getNumChannels() - 1));
-        for (int i = 0; i < numSamples; ++i)
-            d[i] = s[i] * (1.0f - wet) + w[i] * wet;
-    }
+        dest.copyFrom (ch, 0, source, ch, 0, numSamples);
+    mixWithDelayedDry (dest, numSamples);
+    branchDelay.process (dest.getWritePointer (0), dest.getWritePointer (1), numSamples,
+                         alignTo - pluginLatency.load (std::memory_order_relaxed));
     return true;
 }
 
@@ -188,6 +207,15 @@ bool EffectChain::hasAnyEffect() const noexcept
     return false;
 }
 
+int EffectChain::getLatency() const noexcept
+{
+    const bool par = parallel.load (std::memory_order_relaxed);
+    int total = 0;
+    for (auto& s : slots)
+        total = par ? juce::jmax (total, s->getLatency()) : total + s->getLatency();
+    return total;
+}
+
 void EffectChain::process (juce::AudioBuffer<float>& stereo, int numSamples) noexcept
 {
     if (numSamples > dry.getNumSamples())
@@ -207,10 +235,12 @@ void EffectChain::process (juce::AudioBuffer<float>& stereo, int numSamples) noe
     acc.clear (0, numSamples);
     int active = 0;
     juce::AudioBuffer<float> t (tmp.getArrayOfWritePointers(), 2, numSamples);
+    const int longest = getLatency();
 
     for (int p = 0; p < numInserts; ++p)
     {
-        if (getInsert (p).processInto (dry, t, numSamples))
+        // Shorter branches wait for the longest one.
+        if (getInsert (p).processInto (dry, t, numSamples, longest))
         {
             for (int ch = 0; ch < 2; ++ch)
                 acc.addFrom (ch, 0, t, ch, 0, numSamples);

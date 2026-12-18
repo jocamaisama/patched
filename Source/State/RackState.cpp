@@ -16,6 +16,8 @@ std::unique_ptr<juce::XmlElement> createSlotXml (const Slot& slot)
         juce::MemoryBlock state;
         plugin->getStateInformation (state);
         xml->createNewChildElement ("STATE")->addTextElement (state.toBase64Encoding());
+        if (slot.windowBounds.isNotEmpty())
+            xml->setAttribute ("window", slot.windowBounds);
         return xml;
     }
 
@@ -93,6 +95,8 @@ std::unique_ptr<juce::XmlElement> createChainXml (int chainId, const EffectChain
         {
             ix = new juce::XmlElement ("INSERT");
             addPluginXml (*ix, *insert.getPlugin());
+            if (insert.windowBounds.isNotEmpty())
+                ix->setAttribute ("window", insert.windowBounds);
         }
 
         ix->setAttribute ("pos", pos);

@@ -5,6 +5,7 @@
 #include <memory>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "Ahdsr.h"
+#include "PeakMeter.h"
 
 namespace patched
 {
@@ -26,6 +27,7 @@ struct SlotParams
     std::atomic<float>* release = nullptr;
     std::atomic<float>* toMaster = nullptr;  // 0 or 1
     std::array<std::atomic<float>*, 4> sends {};   // send levels in dB, to buses A-D
+    std::atomic<float>* octave  = nullptr;   // -4..+4: shifts the notes this rack's plugin receives
 
     bool isComplete() const noexcept;
 };
@@ -82,8 +84,10 @@ public:
     const SlotParams& getParams() const noexcept   { return params; }
 
     /** Post-fader peak level of the last block, for meters (set by the engine). */
-    float getPeakLevel() const noexcept    { return peak.load (std::memory_order_relaxed); }
-    void setPeakLevel (float v) noexcept   { peak.store (v, std::memory_order_relaxed); }
+    float getPeakLevel() const noexcept    { return peak.getLast(); }
+    void setPeakLevel (float v) noexcept   { peak.push (v); }
+    /** Loudest peak since the last call (for the Effects page meters). */
+    float takePeakLevel() noexcept         { return peak.take(); }
 
     /** Share of the real-time budget this slot used, 0..1 (smoothed). */
     float getCpuLoad() const noexcept      { return cpuLoad.load (std::memory_order_relaxed); }
@@ -108,7 +112,7 @@ private:
     bool gateOffPending = false;
     bool envelopeBypassed = true;
 
-    std::atomic<float> peak { 0.0f };
+    PeakMeter peak;
     std::atomic<float> cpuLoad { 0.0f };
     std::atomic<bool> occupied { false };
 

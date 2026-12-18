@@ -18,12 +18,12 @@ namespace
     {
         std::atomic<float> gainDb { 0 }, pan { 0 }, mute { 0 }, solo { 0 },
                            keyLow { 0 }, keyHigh { 127 }, envOn { 0 }, attack { 0.01f }, release { 0.1f },
-                           toMaster { 1 }, sA { -60 }, sB { -60 }, sC { -60 }, sD { -60 };
+                           toMaster { 1 }, sA { -60 }, sB { -60 }, sC { -60 }, sD { -60 }, octave { 0 };
 
         SlotParams bind()
         {
             return { &gainDb, &pan, &mute, &solo, &keyLow, &keyHigh, &envOn, &attack, &release,
-                     &toMaster, { &sA, &sB, &sC, &sD } };
+                     &toMaster, { &sA, &sB, &sC, &sD }, &octave };
         }
     };
 
@@ -195,6 +195,27 @@ struct RackRoutingTests : juce::UnitTest
             engine.routeMidi (in);
             for (int i = 0; i < RackEngine::numSlots; ++i)
                 expectEquals (engine.getRoutedMidi (i).getNumEvents(), 1);
+        }
+
+        beginTest ("Octave shift moves notes; a held note's key-up matches even after a change");
+        {
+            values[0].octave = -1;
+            juce::MidiBuffer in;
+            in.addEvent (juce::MidiMessage::noteOn (1, 40, (juce::uint8) 100), 0);
+            engine.routeMidi (in);
+            int got = -1;
+            for (const auto m : engine.getRoutedMidi (0))
+                if (m.getMessage().isNoteOn()) got = m.getMessage().getNoteNumber();
+            expectEquals (got, 28);
+
+            values[0].octave = 2;   // changed while the key is down
+            juce::MidiBuffer up;
+            up.addEvent (juce::MidiMessage::noteOff (1, 40), 0);
+            engine.routeMidi (up);
+            for (const auto m : engine.getRoutedMidi (0))
+                if (m.getMessage().isNoteOff()) got = m.getMessage().getNoteNumber();
+            expectEquals (got, 28);
+            values[0].octave = 0;
         }
     }
 };

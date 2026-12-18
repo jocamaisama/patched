@@ -115,8 +115,43 @@ void RackEngine::routeMidi (const juce::MidiBuffer& input) noexcept
 
         for (int i = 0; i < numSlots; ++i)
             if (LayerRouter::contains (targets, i))
-                routed[(size_t) i].addEvent (m, pos);
+                addRouted (i, m, pos);
     }
+}
+
+void RackEngine::addRouted (int slot, const juce::MidiMessage& m, int pos) noexcept
+{
+    if (! m.isNoteOnOrOff())
+    {
+        routed[(size_t) slot].addEvent (m, pos);
+        return;
+    }
+
+    auto& shift = heldShift[(size_t) slot][(size_t) juce::jlimit (0, 15, m.getChannel() - 1)][(size_t) m.getNoteNumber()];
+    int semitones = 0;
+    if (m.isNoteOn())
+    {
+        const auto* oct = getSlot (slot).getParams().octave;
+        semitones = oct != nullptr ? 12 * juce::roundToInt (oct->load (std::memory_order_relaxed)) : 0;
+        shift = (juce::int8) (semitones + 1);   // stored +1 so 0 means "not held"
+    }
+    else
+    {
+        semitones = shift != 0 ? shift - 1 : 0;
+        shift = 0;
+    }
+
+    const int note = m.getNoteNumber() + semitones;
+    if (note < 0 || note > 127)
+        return;   // shifted off the end of the keyboard
+    if (semitones == 0)
+    {
+        routed[(size_t) slot].addEvent (m, pos);
+        return;
+    }
+    auto shifted = m;
+    shifted.setNoteNumber (note);
+    routed[(size_t) slot].addEvent (shifted, pos);
 }
 
 static float dbToGain (std::atomic<float>* p, float fallbackDb = 0.0f) noexcept
@@ -221,7 +256,7 @@ void RackEngine::process (juce::AudioBuffer<float>& buffer, const juce::MidiBuff
         b.inserts->process (busBlock, numSamples);
         b.returnGain.setTargetValue (dbToGain (b.returnParam));
         b.returnGain.applyGain (busBlock, numSamples);
-        b.peak.store (juce::jmax (busBlock.getMagnitude (0, 0, numSamples), busBlock.getMagnitude (1, 0, numSamples)), std::memory_order_relaxed);
+        b.peak.push (juce::jmax (busBlock.getMagnitude (0, 0, numSamples), busBlock.getMagnitude (1, 0, numSamples)));
 
         juce::FloatVectorOperations::add (outL, busBlock.getReadPointer (0), numSamples);
         if (! monoOut)
@@ -237,7 +272,7 @@ void RackEngine::process (juce::AudioBuffer<float>& buffer, const juce::MidiBuff
     float mp = 0.0f;
     for (int c = 0; c < buffer.getNumChannels(); ++c)
         mp = juce::jmax (mp, buffer.getMagnitude (c, 0, numSamples));
-    masterPeak.store (mp, std::memory_order_relaxed);
+    masterPeak.push (mp);
 }
 
 } // namespace patched

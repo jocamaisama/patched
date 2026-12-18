@@ -26,6 +26,42 @@ void RemoveRackButton::paintButton (juce::Graphics& g, bool over, bool down)
 }
 
 //==============================================================================
+OctaveStepper::OctaveStepper (juce::RangedAudioParameter& p, juce::UndoManager* um)
+    : param (p),
+      attachment (p, [this] (float v) { value = juce::roundToInt (v); repaint(); }, um)
+{
+    for (auto* b : { &down, &up })
+        addAndMakeVisible (b);
+    down.onClick = [this] { step (-1); };
+    up.onClick   = [this] { step (1); };
+    setTooltip ("Shift this rack's notes up or down by octaves. Double-click the number to reset.");
+    attachment.sendInitialUpdate();
+}
+
+void OctaveStepper::step (int delta)
+{
+    const auto range = param.getNormalisableRange();
+    attachment.setValueAsCompleteGesture (juce::jlimit (range.start, range.end, (float) (value + delta)));
+}
+
+void OctaveStepper::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    auto lcd = r.withTrimmedLeft ((float) down.getRight() + 2.0f).withRight ((float) up.getX() - 2.0f);
+    RackLookAndFeel::drawLcd (g, lcd, {});
+    g.setColour (value == 0 ? RackLookAndFeel::lcdText.withAlpha (0.6f) : RackLookAndFeel::lcdText);
+    g.setFont (RackLookAndFeel::lcdFont (15.0f));
+    g.drawText (value > 0 ? "+" + juce::String (value) : juce::String (value), lcd, juce::Justification::centred);
+}
+
+void OctaveStepper::resized()
+{
+    auto r = getLocalBounds();
+    down.setBounds (r.removeFromLeft (20));
+    up.setBounds (r.removeFromRight (20));
+}
+
+//==============================================================================
 SlotFaceplate::SlotFaceplate (PatchedProcessor& p, int slotIndex)
     : processor (p), index (slotIndex), keyRange (p, slotIndex)
 {
@@ -44,6 +80,12 @@ SlotFaceplate::SlotFaceplate (PatchedProcessor& p, int slotIndex)
 
     for (auto* b : { &loadButton, &editButton, &clearButton, &muteButton, &soloButton, &envButton, &learnButton })
         addAndMakeVisible (b);
+
+    if (auto* octaveParam = state.getParameter (params::slotId (index, "octave")))
+    {
+        octave = std::make_unique<OctaveStepper> (*octaveParam, nullptr);
+        addAndMakeVisible (*octave);
+    }
 
     addAndMakeVisible (removeButton);
     addAndMakeVisible (keyRange);
@@ -363,6 +405,14 @@ void SlotFaceplate::paint (juce::Graphics& g)
         g.drawText (k->caption, cap, juce::Justification::centred);
     }
 
+    if (octave != nullptr)
+    {
+        g.setColour (juce::Colours::black.withAlpha (0.5f));
+        g.drawText ("OCTAVE", octaveCaption.toFloat().translated (0, 1), juce::Justification::centred);
+        g.setColour (RackLookAndFeel::panelText);
+        g.drawText ("OCTAVE", octaveCaption.toFloat(), juce::Justification::centred);
+    }
+
     g.setColour (RackLookAndFeel::panelText.withAlpha (0.8f));
     g.drawText ("KEY RANGE", learnButton.getBounds().toFloat().translated (0, -14.0f).withHeight (12.0f), juce::Justification::centred);
 
@@ -411,6 +461,12 @@ void SlotFaceplate::resized()
 
     place (gain, all.removeFromLeft (knobSize + 20));
     place (pan, all.removeFromLeft (knobSize + 20));
+    if (octave != nullptr)
+    {
+        auto area = all.removeFromLeft (84).withTrimmedBottom (14).withSizeKeepingCentre (76, 26);
+        octave->setBounds (area);
+        octaveCaption = area.translated (0, 30).withHeight (12);
+    }
     all.removeFromLeft (16);
 
     auto env = all.removeFromLeft (juce::jmin (all.getWidth(), 2 * (knobSize + 20) + 70));

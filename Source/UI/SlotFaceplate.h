@@ -17,6 +17,24 @@ public:
     void paintButton (juce::Graphics&, bool over, bool down) override;
 };
 
+/** Octave shift for a rack: an LCD number with - and + buttons. Double-click resets to 0. */
+class OctaveStepper : public juce::Component,
+                      public juce::SettableTooltipClient
+{
+public:
+    OctaveStepper (juce::RangedAudioParameter&, juce::UndoManager*);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDoubleClick (const juce::MouseEvent&) override   { attachment.setValueAsCompleteGesture (0.0f); }
+
+private:
+    void step (int delta);
+    juce::RangedAudioParameter& param;
+    juce::TextButton down { "-" }, up { "+" };
+    int value = 0;
+    juce::ParameterAttachment attachment;
+};
+
 /** One rack unit: the faceplate for a single slot. */
 class SlotFaceplate : public juce::Component,
                       public juce::SettableTooltipClient,
@@ -69,6 +87,8 @@ private:
     const int index;
 
     Knob gain, pan, attack, release;
+    std::unique_ptr<OctaveStepper> octave;
+    juce::Rectangle<int> octaveCaption;
     juce::TextButton loadButton { "Load" }, editButton { "Edit" }, clearButton { "Clear" };
     juce::TextButton muteButton { "M" }, soloButton { "S" }, envButton { "Env" }, learnButton { "Learn" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> muteAttachment, soloAttachment, envAttachment;

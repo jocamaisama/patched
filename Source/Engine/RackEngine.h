@@ -4,6 +4,7 @@
 #include <memory>
 #include "LayerRouter.h"
 #include "Slot.h"
+#include "PeakMeter.h"
 #include "EffectChain.h"
 
 namespace patched
@@ -39,8 +40,11 @@ public:
     EffectChain& getInserts (int slot) noexcept       { return *channels[(size_t) slot].inserts; }
     EffectChain& getBusInserts (int bus) noexcept     { return *buses[(size_t) bus].inserts; }
     EffectChain& getMasterInserts() noexcept          { return masterInserts; }
-    float getBusPeak (int bus) const noexcept         { return buses[(size_t) bus].peak.load (std::memory_order_relaxed); }
-    float getMasterPeak() const noexcept              { return masterPeak.load (std::memory_order_relaxed); }
+    float getBusPeak (int bus) const noexcept         { return buses[(size_t) bus].peak.getLast(); }
+    float getMasterPeak() const noexcept              { return masterPeak.getLast(); }
+    /** Loudest peak since the last call, for meters. */
+    float takeBusPeak (int bus) noexcept              { return buses[(size_t) bus].peak.take(); }
+    float takeMasterPeak() noexcept                   { return masterPeak.take(); }
 
     double getSampleRate() const noexcept   { return sampleRate; }
     int getMaxBlockSize() const noexcept    { return maxBlockSize; }
@@ -68,16 +72,20 @@ private:
         std::unique_ptr<EffectChain> inserts = std::make_unique<EffectChain>();
         std::atomic<float>* returnParam = nullptr;
         juce::SmoothedValue<float> returnGain;
-        std::atomic<float> peak { 0.0f };
+        PeakMeter peak;
     };
 
     std::array<std::unique_ptr<Slot>, numSlots> slots;
     std::array<Channel, numSlots> channels;
     std::array<Bus, numBuses> buses;
     EffectChain masterInserts;
-    std::atomic<float> masterPeak { 0.0f };
+    PeakMeter masterPeak;
     std::array<juce::MidiBuffer, numSlots> routed;
     LayerRouter router;
+    /** The octave shift each held note was started with, so its note-off matches
+        even if the octave changes while the key is down. [slot][channel][note]: 0 = not held, else shift + 1. */
+    std::array<std::array<std::array<juce::int8, 128>, 16>, numSlots> heldShift {};
+    void addRouted (int slot, const juce::MidiMessage&, int samplePosition) noexcept;
 
     std::atomic<float>* layerModeParam = nullptr;
     std::atomic<float>* masterGainParam = nullptr;

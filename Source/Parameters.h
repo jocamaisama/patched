@@ -110,6 +110,9 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
                                                                 AudioParameterFloatAttributes().withStringFromValueFunction (secondsToText)));
 
         group->addChild (std::make_unique<AudioParameterBool>  (id ("toMaster"), name ("To Master"), true));
+        group->addChild (std::make_unique<AudioParameterInt>   (id ("octave"), name ("Octave"), -4, 4, 0,
+                                                                AudioParameterIntAttributes().withStringFromValueFunction ([] (int v, int)
+                                                                { return v > 0 ? "+" + String (v) : String (v); })));
         for (int b = 0; b < RackEngine::numBuses; ++b)
             group->addChild (std::make_unique<AudioParameterFloat> (id (sendName (b)), name (("Send " + busName (b)).toRawUTF8()),
                                                                     gainRange(), minGainDb,
@@ -162,6 +165,7 @@ inline SlotParams bindSlot (juce::AudioProcessorValueTreeState& state, int slotI
     p.attack  = get ("attack");
     p.release = get ("release");
     p.toMaster = get ("toMaster");
+    p.octave   = get ("octave");
     for (int b = 0; b < RackEngine::numBuses; ++b)
         p.sends[(size_t) b] = get (sendName (b));
     return p;

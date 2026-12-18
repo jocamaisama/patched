@@ -34,6 +34,8 @@ public:
     juce::String chainName (int chainId) const;
     juce::Colour chainColour (int chainId) const;
     PatchedProcessor& getProcessor() noexcept   { return processor; }
+    /** Turns an effect's bypass on or off, with undo. */
+    void toggleBypass (int chainId, int position);
 
     void beginStripDrag (juce::Component& strip, int slot, const juce::MouseEvent&);
     void continueStripDrag (const juce::MouseEvent&);
@@ -71,6 +73,7 @@ private:
 
     juce::Component* draggedStrip = nullptr;
     int draggedSlot = -1, dragOffsetX = 0, stripDropIndex = -1;
+    double lastMeterTime = 0.0;
 };
 
 } // namespace patched

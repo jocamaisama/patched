@@ -2,6 +2,7 @@
 #include "Parameters.h"
 #include "RackLookAndFeel.h"
 #include "Hosting/PluginStateFiles.h"
+#include "LevelMeter.h"
 
 namespace patched
 {
@@ -104,11 +105,24 @@ public:
         g.setColour (dragging ? juce::Colour (0xff3a4a5a) : juce::Colour (0xff121315));
         g.fillRoundedRectangle (r, 2.0f);
 
-        auto led = r.removeFromLeft (14.0f).withSizeKeepingCentre (7.0f, 7.0f);
+        // Bypass switch: a lit power button while the effect is on.
+        auto power = r.removeFromLeft (17.0f).reduced (2.0f);
         if (has || missing)
-            RackLookAndFeel::drawLed (g, led, juce::Colour (0xff59ff7a), bypassed ? 0.0f : 1.0f);
+        {
+            const auto on = juce::Colour (0xff59ff7a);
+            g.setColour (bypassed ? juce::Colour (0xff2a2c30) : on.withAlpha (0.18f));
+            g.fillRoundedRectangle (power, 2.0f);
+            const auto c = power.getCentre();
+            const float rad = power.getWidth() * 0.3f;
+            juce::Path icon;
+            icon.addCentredArc (c.x, c.y, rad, rad, 0.0f, 0.65f, juce::MathConstants<float>::twoPi - 0.65f, true);
+            g.setColour (bypassed ? juce::Colours::white.withAlpha (0.3f) : on);
+            g.strokePath (icon, juce::PathStrokeType (1.4f));
+            g.drawLine (c.x, c.y - rad - 1.0f, c.x, c.y, 1.4f);
+        }
+        r.removeFromLeft (2.0f);
 
-        r.removeFromRight (mixKnob.isVisible() ? 20.0f : 0.0f);
+        r.removeFromRight (mixKnob.isVisible() ? (float) getHeight() : 0.0f);
         g.setFont (RackLookAndFeel::lcdFont (10.5f));
         if (dropHover || flash.isNotEmpty())
         {
@@ -132,16 +146,24 @@ public:
         }
     }
 
-    void resized() override   { mixKnob.setBounds (getLocalBounds().removeFromRight (20).reduced (1)); }
+    void resized() override   { mixKnob.setBounds (getLocalBounds().removeFromRight (getHeight()).reduced (1)); }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        auto* i = insert();
+        const bool filled = i != nullptr && (i->hasPlugin() || i->missingPluginXml != nullptr);
+        setTooltip (! filled ? "Click to add an effect"
+                    : e.x < 17 ? "Bypass on/off"
+                               : "Click to open, right-click for options, drag to reorder. Drop a .fst, .vstpreset or .fxp here to load it.");
+    }
 
     void mouseDown (const juce::MouseEvent& e) override
     {
         dragging = false;
         auto* i = insert();
-        if (e.x < 15 && i != nullptr && (i->hasPlugin() || i->missingPluginXml != nullptr))
+        if (e.x < 17 && i != nullptr && (i->hasPlugin() || i->missingPluginXml != nullptr))
         {
-            i->bypassed = ! i->bypassed.load();
-            repaint();
+            owner.toggleBypass (chainId, position);
             ignoreClick = true;
             return;
         }
@@ -189,7 +211,8 @@ private:
 };
 
 //==============================================================================
-class EffectsView::Strip : public juce::Component
+class EffectsView::Strip : public juce::Component,
+                           public juce::FileDragAndDropTarget
 {
 public:
     Strip (EffectsView& o, int chain) : owner (o), chainId (chain)
@@ -227,6 +250,17 @@ public:
             for (auto& r : rows) r->syncMix();
         };
         addChildComponent (bigMix);
+
+        bypassButton.setClickingTogglesState (false);
+        bypassButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffff9f0a));
+        bypassButton.setTooltip ("Bypass the selected effect (the one outlined above)");
+        bypassButton.onClick = [this]
+        {
+            if (selectedInsert() != nullptr)
+                owner.toggleBypass (chainId, selectedPosition);
+        };
+        addChildComponent (bypassButton);
+        addAndMakeVisible (meter);
 
         if (isRackChain (chainId))
         {
@@ -297,6 +331,7 @@ public:
                     if (chain->getInsert (p).hasPlugin()) { selectedPosition = p; i = selectedInsert(); }
         }
         bigMix.setVisible (i != nullptr);
+        bypassButton.setVisible (i != nullptr);
         if (i != nullptr)
         {
             bigMix.attachModTarget (owner.getProcessor(), owner.getProcessor().getInsertMixId (i));
@@ -309,21 +344,38 @@ public:
     {
         if (auto* i = selectedInsert(); i != nullptr && ! bigMix.isMouseButtonDown())
             bigMix.setValue (i->mix.load(), juce::dontSendNotification);
+        if (auto* i = selectedInsert())
+        {
+            const bool bypassed = i->bypassed.load();
+            if (bypassButton.getToggleState() != bypassed)
+            {
+                bypassButton.setToggleState (bypassed, juce::dontSendNotification);
+                bypassButton.setButtonText (bypassed ? "Bypassed" : "Bypass");
+                for (auto& r : rows) r->repaint();
+            }
+        }
     }
 
-    void updateMeter()
+    // Dropping a preset file anywhere on the strip loads it into the selected effect.
+    bool isInterestedInFileDrag (const juce::StringArray& files) override
+    {
+        return files.size() > 0 && pluginstate::isStateFile (juce::File (files[0])) && selectedInsert() != nullptr
+               && selectedInsert()->hasPlugin();
+    }
+    void filesDropped (const juce::StringArray& files, int, int) override
+    {
+        if (selectedPosition >= 0)
+            rows[(size_t) selectedPosition]->filesDropped (files, 0, 0);
+    }
+
+    void updateMeter (double seconds)
     {
         auto& engine = owner.getProcessor().getEngine();
-        const float level = isRackChain (chainId) ? engine.getSlot (chainId).getPeakLevel()
-                          : chainId == masterChainId ? engine.getMasterPeak()
-                                                     : engine.getBusPeak (chainId - busChainBase);
+        const float level = isRackChain (chainId) ? engine.getSlot (chainId).takePeakLevel()
+                          : chainId == masterChainId ? engine.takeMasterPeak()
+                                                     : engine.takeBusPeak (chainId - busChainBase);
         syncBigMix();   // follows changes made on the small knobs or by restore
-        const float shown = juce::jmax (level, meter * 0.9f);
-        if (std::abs (shown - meter) > 0.005f)
-        {
-            meter = shown;
-            repaint (meterArea);
-        }
+        meter.push (level, seconds);
     }
 
     void paint (juce::Graphics& g) override
@@ -350,16 +402,6 @@ public:
             g.drawText ("PAN", panLabelArea, juce::Justification::centredTop);
         }
 
-        auto m = meterArea.toFloat();
-        const int leds = 16;
-        const float ledH = m.getHeight() / (float) leds;
-        const float lit = juce::jmap (juce::Decibels::gainToDecibels (meter, -60.0f), -60.0f, 0.0f, 0.0f, (float) leds);
-        for (int l = 0; l < leds; ++l)
-        {
-            auto colour = l >= 14 ? juce::Colour (0xffff4a3a) : l >= 11 ? juce::Colour (0xffffd84a) : juce::Colour (0xff59ff7a);
-            RackLookAndFeel::drawLed (g, juce::Rectangle<float> (m.getX(), m.getBottom() - (float) (l + 1) * ledH, m.getWidth(), ledH).reduced (1.5f),
-                                      colour, (float) l < lit ? 1.0f : 0.0f);
-        }
     }
 
     void resized() override
@@ -367,10 +409,10 @@ public:
         auto r = getLocalBounds().reduced (8, 8);
         lcdArea = r.removeFromTop (24);
         r.removeFromTop (16);
-        insertsArea = r.removeFromTop (EffectChain::numInserts * 18);
+        insertsArea = r.removeFromTop (EffectChain::numInserts * 20);
         auto ia = insertsArea;
         for (auto& row : rows)
-            row->setBounds (ia.removeFromTop (18));
+            row->setBounds (ia.removeFromTop (20));
         r.removeFromTop (6);
         modeButton.setBounds (r.removeFromTop (20));
         r.removeFromTop (6);
@@ -383,6 +425,8 @@ public:
             pan.setBounds (left.withSizeKeepingCentre (40, 40));
             mixLabelArea = knobs.removeFromBottom (12);
             bigMix.setBounds (knobs.withSizeKeepingCentre (42, 42));
+            bypassButton.setBounds (r.removeFromTop (20).reduced (2, 0));
+            r.removeFromTop (4);
             auto b = r.removeFromTop (22);
             mute.setBounds (b.removeFromLeft (b.getWidth() / 2).reduced (2, 0));
             solo.setBounds (b.reduced (2, 0));
@@ -390,12 +434,16 @@ public:
         }
         else
         {
-            auto knobs = r.removeFromTop (82);
+            auto knobs = r.removeFromTop (58);
             mixLabelArea = knobs.removeFromBottom (12);
-            bigMix.setBounds (knobs.withSizeKeepingCentre (48, 48));
+            bigMix.setBounds (knobs.withSizeKeepingCentre (44, 44));
+            bypassButton.setBounds (r.removeFromTop (20).reduced (2, 0));
+            r.removeFromTop (30);
         }
 
-        meterArea = r.removeFromRight (10).withTrimmedBottom (18);
+        meterArea = r.removeFromRight (24).withTrimmedBottom (4);
+        meter.setBounds (meterArea);
+        r.removeFromRight (2);
         fader.setBounds (r);
     }
 
@@ -403,19 +451,19 @@ public:
     void mouseDrag (const juce::MouseEvent& e) override   { if (isRackChain (chainId)) owner.continueStripDrag (e.getEventRelativeTo (getParentComponent())); }
     void mouseUp (const juce::MouseEvent& e) override     { if (isRackChain (chainId)) owner.endStripDrag (e.getEventRelativeTo (getParentComponent())); }
 
-    static constexpr int width = 140;
+    static constexpr int width = 156;
 
 private:
     EffectsView& owner;
     const int chainId;
     std::vector<std::unique_ptr<InsertRow>> rows;
-    juce::TextButton modeButton { "Series" }, mute { "M" }, solo { "S" };
+    juce::TextButton modeButton { "Series" }, mute { "M" }, solo { "S" }, bypassButton { "Bypass" };
+    LevelMeter meter;
     RackKnob fader { juce::Slider::LinearVertical, juce::Slider::TextBoxBelow };
     RackKnob pan, bigMix;
     int selectedPosition = -1;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> muteAtt, soloAtt;
     juce::Rectangle<int> lcdArea, insertsArea, meterArea, mixLabelArea, panLabelArea;
-    float meter = 0.0f;
 };
 
 //==============================================================================
@@ -843,9 +891,30 @@ void EffectsView::setMode (Mode m)
 
 void EffectsView::timerCallback()
 {
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    const double seconds = lastMeterTime > 0.0 ? (now - lastMeterTime) * 0.001 : 1.0 / 24.0;
+    lastMeterTime = now;
     if (mode == Mode::mixer)
         for (auto& s : strips)
-            s->updateMeter();
+            s->updateMeter (seconds);
+}
+
+void EffectsView::toggleBypass (int chainId, int position)
+{
+    auto* chain = processor.getChain (chainId);
+    if (chain == nullptr)
+        return;
+    auto set = [this, chainId, position] (bool bypassed)
+    {
+        if (auto* c = processor.getChain (chainId))
+            c->getInsert (position).bypassed = bypassed;
+        for (auto& s : strips)
+            s->refresh();
+    };
+    const bool now = ! chain->getInsert (position).bypassed.load();
+    set (now);
+    processor.beginUndoStep();
+    processor.recordAction (now ? "Bypass effect" : "Turn effect back on", [set, now] { set (! now); }, [set, now] { set (now); });
 }
 
 void EffectsView::insertAboutToChange (InsertSlot* insert)
@@ -976,7 +1045,7 @@ void EffectsView::resized()
     for (auto* vp : { &mixerViewport, &flowViewport, &matrixViewport })
         vp->setBounds (r);
 
-    const int h = juce::jmax (440, mixerViewport.getMaximumVisibleHeight());
+    const int h = juce::jmax (470, mixerViewport.getMaximumVisibleHeight());
     int x = 0;
     for (auto& s : strips)
     {

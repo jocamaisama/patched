@@ -139,7 +139,7 @@ target_compile_definitions(PatchedScanner PRIVATE
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_PLUGINHOST_VST3=1
-    JUCE_PLUGINHOST_AU=$<IF:$<BOOL:${APPLE}>,1,0>
+    JUCE_PLUGINHOST_AU=0   # Audio Units are always scanned inside PATCHED, never by the helper
     JUCE_PLUGINHOST_VST=$<IF:$<BOOL:${PATCHED_VST2_HOSTING}>,1,0>)
 target_link_libraries(PatchedScanner PRIVATE juce::juce_audio_processors juce::juce_recommended_config_flags)
 

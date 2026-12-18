@@ -41,6 +41,16 @@ public:
         The result is delayed so it comes out `alignTo` samples late in total. */
     bool processInto (const juce::AudioBuffer<float>& source, juce::AudioBuffer<float>& dest, int numSamples, int alignTo = 0) noexcept;
 
+    /** Message thread: runs `fn` while the audio thread is kept out of this plugin
+        (the insert passes audio through untouched meanwhile). For loading a saved
+        state: some plugins crash if their state changes mid-block. */
+    template <typename Fn>
+    void withAudioPaused (Fn&& fn)
+    {
+        const juce::SpinLock::ScopedLockType lock (audioLock);
+        fn();
+    }
+
     /** Delay this insert adds to the signal, in samples (0 when bypassed or empty). Any thread. */
     int getLatency() const noexcept
     {
@@ -95,6 +105,8 @@ public:
     void resetOrder()   { for (int i = 0; i < numInserts; ++i) order[(size_t) i].store (i); }
 
     std::atomic<bool> parallel { false };
+    /** The whole strip's effects off at once (each insert keeps its own bypass too). */
+    std::atomic<bool> bypassed { false };
 
     bool hasAnyEffect() const noexcept;
 

@@ -19,8 +19,16 @@ public:
         const auto deadMansPedal = PluginHost::getDataDirectory().getChildFile ("scan-in-progress.txt");
         juce::PluginDirectoryScanner::applyBlacklistingsFromDeadMansPedal (host.knownPlugins, deadMansPedal);
         auto helper = PluginHost::findScannerHelper();
-        if (helper.existsAsFile() && ! helperWorks (helper))
-            helper = juce::File();   // e.g. blocked by the OS: scan here as before rather than blocklist everything
+        juce::String note;
+        if (! helper.existsAsFile())
+            note = "The safe scanner (PatchedScanner) wasn't found next to PATCHED, so VST2/VST3 plugins weren't scanned. "
+                   "Keep the whole PATCHED.vst3 folder (or the Standalone folder) together.";
+        else if (! helperWorks (helper))
+        {
+            note = "The safe scanner couldn't start (" + helper.getFullPathName() + "). Your antivirus may be blocking it, "
+                   "so VST2/VST3 plugins weren't scanned.";
+            helper = juce::File();
+        }
         juce::StringArray skipped;
 
         // Everything to look at, from every format, so progress covers the whole scan.
@@ -43,13 +51,17 @@ public:
 
             bool ok = false;
             // Audio Units are scanned here: macOS hosts them through its own service already.
-            if (helper.existsAsFile() && format->getName() != "AudioUnit")
+            if (format->getName() != "AudioUnit")
             {
+                // Never opened inside PATCHED: a plugin that crashes while being scanned
+                // would take the DAW down with it.
+                if (! helper.existsAsFile())
+                    continue;
                 ok = scanInHelper (helper, *format, file);
             }
             else
             {
-                // No helper next to the plugin: scan here, with JUCE's dead man's pedal as the safety net.
+                // Audio Units, with JUCE's dead man's pedal as the safety net.
                 deadMansPedal.replaceWithText (file);
                 juce::OwnedArray<juce::PluginDescription> found;
                 host.knownPlugins.scanAndAddFile (file, true, found, *format);
@@ -66,6 +78,7 @@ public:
 
         const int found = host.knownPlugins.getNumTypes();
         host.lastSkipped = skipped;
+        host.lastScanNote = note;
         juce::MessageManager::callAsync ([cb = onDone, found] { if (cb) cb (found); });
     }
 
@@ -145,7 +158,19 @@ juce::File PluginHost::findScannerHelper()
    #endif
     // Next to the plugin's own binary (inside the .vst3 bundle) or the standalone app.
     const auto self = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
-    for (auto dir : { self.getParentDirectory(), self.getParentDirectory().getSiblingFile ("Resources") })
+    juce::Array<juce::File> places { self.getParentDirectory(), self.getParentDirectory().getSiblingFile ("Resources") };
+
+    // A standalone PATCHED copied out on its own can still use the installed plugin's scanner.
+   #if JUCE_WINDOWS
+    const auto vst3 = juce::File::getSpecialLocation (juce::File::globalApplicationsDirectory)
+                          .getChildFile ("Common Files").getChildFile ("VST3").getChildFile ("PATCHED.vst3");
+    places.add (vst3.getChildFile ("Contents").getChildFile ("x86_64-win"));
+   #elif JUCE_MAC
+    for (auto root : { juce::File ("~/Library/Audio/Plug-Ins/VST3"), juce::File ("/Library/Audio/Plug-Ins/VST3") })
+        places.add (root.getChildFile ("PATCHED.vst3").getChildFile ("Contents").getChildFile ("MacOS"));
+   #endif
+
+    for (const auto& dir : places)
         if (auto f = dir.getChildFile (name); f.existsAsFile())
             return f;
     return {};

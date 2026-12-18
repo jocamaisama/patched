@@ -434,6 +434,20 @@ struct LatencyTests : juce::UnitTest
             expect (! hits.empty() && hits[0].first == 100 && std::abs (hits[0].second - 1.0f) < 1.0e-5f);
         }
 
+        beginTest ("Strip bypass turns every effect off at once and adds no delay");
+        {
+            EffectChain chain;
+            chain.prepare (44100.0, 64);
+            chain.getInsert (0).setPlugin (std::make_unique<DelayEffect> (100));
+            chain.getInsert (3).setPlugin (std::make_unique<DelayEffect> (20));
+            chain.bypassed = true;
+            expectEquals (chain.getLatency(), 0);
+            auto hits = impulseResponse (chain, 512);
+            expect (hits.size() == 1 && hits[0].first == 0);
+            chain.bypassed = false;
+            expectEquals (chain.getLatency(), 120);
+        }
+
         beginTest ("Parallel branches line up with the slowest");
         {
             EffectChain chain;

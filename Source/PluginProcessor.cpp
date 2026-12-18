@@ -394,7 +394,8 @@ void PatchedProcessor::loadEffect (int chainId, int position, const juce::Plugin
 }
 
 void PatchedProcessor::loadEffectInternal (int chainId, int position, const juce::PluginDescription& desc, juce::MemoryBlock state,
-                                           std::unique_ptr<juce::XmlElement> fallbackXml, LoadCallback onDone)
+                                           std::unique_ptr<juce::XmlElement> fallbackXml, LoadCallback onDone,
+                                           std::function<void (juce::AudioPluginInstance&)> beforeInstall)
 {
     auto* chain = getChain (chainId);
     if (chain == nullptr || ! juce::isPositiveAndBelow (position, EffectChain::numInserts))
@@ -410,7 +411,7 @@ void PatchedProcessor::loadEffectInternal (int chainId, int position, const juce
 
     host.createInstance (desc, sr, bs,
         [this, alive = std::weak_ptr<int> (lifetimeToken), chainId, insert, generation, state = std::move (state),
-         sharedFallback, onDone = std::move (onDone)]
+         sharedFallback, onDone = std::move (onDone), beforeInstall = std::move (beforeInstall)]
         (std::unique_ptr<juce::AudioPluginInstance> instance, const juce::String& error)
         {
             if (alive.expired() || generation != insertGeneration[insert])
@@ -430,6 +431,8 @@ void PatchedProcessor::loadEffectInternal (int chainId, int position, const juce
 
             if (state.getSize() > 0)
                 instance->setStateInformation (state.getData(), (int) state.getSize());
+            if (beforeInstall)
+                beforeInstall (*instance);
 
             installEffect (chainId, *insert, std::move (instance));
             if (onDone) onDone ({});
@@ -465,6 +468,7 @@ void PatchedProcessor::clearChain (int chainId)
             clearEffectInternal (chainId, p);
         chain->resetOrder();
         chain->parallel = false;
+        chain->bypassed = false;
         listeners.call ([chainId] (Listener& l) { l.effectsChanged (chainId); });
     }
 }
@@ -493,6 +497,20 @@ void PatchedProcessor::setChainParallel (int chainId, bool parallel)
     }
 }
 
+void PatchedProcessor::setChainBypassed (int chainId, bool bypassed)
+{
+    if (auto* chain = getChain (chainId))
+    {
+        const bool was = chain->bypassed.load();
+        if (was == bypassed)
+            return;
+        auto set = [this, chainId] (bool v) { if (auto* c = getChain (chainId)) { c->bypassed = v; listeners.call ([chainId] (Listener& l) { l.effectsChanged (chainId); }); } };
+        set (bypassed);
+        beginUndoStep();
+        recordAction (bypassed ? "Bypass strip" : "Turn strip back on", [set, was] { set (was); }, [set, bypassed] { set (bypassed); });
+    }
+}
+
 void PatchedProcessor::restoreChain (int targetChainId, const juce::XmlElement& chainXml)
 {
     auto* chain = getChain (targetChainId);
@@ -501,6 +519,7 @@ void PatchedProcessor::restoreChain (int targetChainId, const juce::XmlElement& 
 
     auto parsed = RackState::parseChainXml (chainXml);
     chain->parallel = parsed.parallel;
+    chain->bypassed = parsed.bypassed;
 
     for (auto& entry : parsed.inserts)
     {
@@ -1134,7 +1153,10 @@ bool PatchedProcessor::loadStateFileIntoSlot (int slot, const juce::File& file, 
 
     bool ok = false;
     beginUndoStep();
-    performSlotChange (slot, "Load " + file.getFileName(), [&] { ok = pluginstate::apply (*plugin, parsed, message); });
+    performSlotChange (slot, "Load " + file.getFileName(), [&]
+    {
+        engine.getSlot (slot).withAudioPaused ([&] { ok = pluginstate::apply (*plugin, parsed, message); });
+    });
     return ok;
 }
 
@@ -1154,7 +1176,8 @@ bool PatchedProcessor::loadStateFileIntoInsert (int chainId, int position, const
 
     beginUndoStep();
     auto before = snapshotChain (chainId);
-    const bool ok = pluginstate::apply (*plugin, parsed, message);
+    bool ok = false;
+    chain->getInsert (position).withAudioPaused ([&] { ok = pluginstate::apply (*plugin, parsed, message); });
     recordChainChange (chainId, "Load " + file.getFileName(), std::move (before));
     return ok;
 }
@@ -1222,17 +1245,13 @@ bool PatchedProcessor::loadFstIntoChain (int chainId, int position, const juce::
         for (auto& job : jobs)
         {
             host.noteUsed (job.desc);
-            loadEffectInternal (chainId, job.position, job.desc, {}, nullptr,
-                [this, alive = std::weak_ptr<int> (lifetimeToken), chainId, pos = job.position, state = job.state] (const juce::String& error)
+            // The saved settings go in before the effect joins the audio path, the way a
+            // DAW restores a project: no audio runs through it while its state changes.
+            loadEffectInternal (chainId, job.position, job.desc, {}, nullptr, {},
+                [state = job.state] (juce::AudioPluginInstance& plugin)
                 {
-                    if (alive.expired() || error.isNotEmpty())
-                        return;
-                    if (auto* c = getChain (chainId))
-                        if (auto* plugin = c->getInsert (pos).getPlugin())
-                        {
-                            juce::String applyMessage;
-                            pluginstate::apply (*plugin, *state, applyMessage);   // best effort: the plugin stays loaded either way
-                        }
+                    juce::String applyMessage;
+                    pluginstate::apply (plugin, *state, applyMessage);   // best effort: the plugin stays loaded either way
                 });
         }
         recordChainChange (chainId, "Load " + file.getFileName(), std::move (before));

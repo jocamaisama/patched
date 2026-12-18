@@ -66,6 +66,7 @@ namespace RackState
     {
         int chainId = -1;
         bool parallel = false;
+        bool bypassed = false;
         std::vector<InsertToRestore> inserts;
     };
 

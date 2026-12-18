@@ -209,6 +209,8 @@ bool EffectChain::hasAnyEffect() const noexcept
 
 int EffectChain::getLatency() const noexcept
 {
+    if (bypassed.load (std::memory_order_relaxed))
+        return 0;
     const bool par = parallel.load (std::memory_order_relaxed);
     int total = 0;
     for (auto& s : slots)
@@ -218,7 +220,7 @@ int EffectChain::getLatency() const noexcept
 
 void EffectChain::process (juce::AudioBuffer<float>& stereo, int numSamples) noexcept
 {
-    if (numSamples > dry.getNumSamples())
+    if (numSamples > dry.getNumSamples() || bypassed.load (std::memory_order_relaxed))
         return;
 
     if (! parallel.load (std::memory_order_relaxed))

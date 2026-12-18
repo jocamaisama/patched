@@ -117,6 +117,8 @@ public:
         auto r = getLocalBounds().toFloat().reduced (1.0f);
         const bool has = i != nullptr && i->hasPlugin();
         const bool missing = i != nullptr && ! has && i->missingPluginXml != nullptr;
+        const auto* chain = owner.getProcessor().getChain (chainId);
+        const bool stripOff = chain != nullptr && chain->bypassed.load();
         const bool bypassed = i != nullptr && i->bypassed.load();
 
         g.setColour (dragging ? juce::Colour (0xff3a4a5a) : juce::Colour (0xff121315));
@@ -148,7 +150,7 @@ public:
         }
         else if (has)
         {
-            g.setColour (RackLookAndFeel::lcdText.withAlpha (bypassed ? 0.4f : 1.0f));
+            g.setColour (RackLookAndFeel::lcdText.withAlpha (bypassed || stripOff ? 0.4f : 1.0f));
             g.drawText (i->getPlugin()->getName(), r, juce::Justification::centredLeft, true);
         }
         else if (missing)
@@ -270,13 +272,13 @@ public:
 
         bypassButton.setClickingTogglesState (false);
         bypassButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffff9f0a));
-        bypassButton.setTooltip ("Bypass the selected effect (the one outlined above)");
+        bypassButton.setTooltip ("Bypass every effect on this strip. Each effect's power button turns just that one off.");
         bypassButton.onClick = [this]
         {
-            if (selectedInsert() != nullptr)
-                owner.toggleBypass (chainId, selectedPosition);
+            if (auto* c = owner.getProcessor().getChain (chainId))
+                owner.getProcessor().setChainBypassed (chainId, ! c->bypassed.load());
         };
-        addChildComponent (bypassButton);
+        addAndMakeVisible (bypassButton);
         addAndMakeVisible (meter);
 
         if (isRackChain (chainId))
@@ -348,7 +350,6 @@ public:
                     if (chain->getInsert (p).hasPlugin()) { selectedPosition = p; i = selectedInsert(); }
         }
         bigMix.setVisible (i != nullptr);
-        bypassButton.setVisible (i != nullptr);
         if (i != nullptr)
         {
             bigMix.attachModTarget (owner.getProcessor(), owner.getProcessor().getInsertMixId (i));
@@ -361,13 +362,13 @@ public:
     {
         if (auto* i = selectedInsert(); i != nullptr && ! bigMix.isMouseButtonDown())
             bigMix.setValue (i->mix.load(), juce::dontSendNotification);
-        if (auto* i = selectedInsert())
+        if (auto* c = owner.getProcessor().getChain (chainId))
         {
-            const bool bypassed = i->bypassed.load();
+            const bool bypassed = c->bypassed.load();
             if (bypassButton.getToggleState() != bypassed)
             {
                 bypassButton.setToggleState (bypassed, juce::dontSendNotification);
-                bypassButton.setButtonText (bypassed ? "Bypassed" : "Bypass");
+                bypassButton.setButtonText (bypassed ? "Strip bypassed" : "Bypass strip");
                 for (auto& r : rows) r->repaint();
             }
         }
@@ -494,7 +495,7 @@ private:
     EffectsView& owner;
     const int chainId;
     std::vector<std::unique_ptr<InsertRow>> rows;
-    juce::TextButton modeButton { "Series" }, mute { "M" }, solo { "S" }, bypassButton { "Bypass" };
+    juce::TextButton modeButton { "Series" }, mute { "M" }, solo { "S" }, bypassButton { "Bypass strip" };
     LevelMeter meter;
     RackKnob fader { juce::Slider::LinearVertical, juce::Slider::TextBoxBelow };
     RackKnob pan, bigMix;

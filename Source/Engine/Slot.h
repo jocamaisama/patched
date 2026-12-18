@@ -92,6 +92,15 @@ public:
     /** Loudest peak since the last call (for the Effects page meters). */
     float takePeakLevel() noexcept         { return peak.take(); }
 
+    /** Message thread: runs `fn` while the audio thread is kept out of this plugin
+        (the rack is silent meanwhile). For loading a saved state safely. */
+    template <typename Fn>
+    void withAudioPaused (Fn&& fn)
+    {
+        const juce::SpinLock::ScopedLockType lock (audioLock);
+        fn();
+    }
+
     /** Latency the hosted instrument reports, in samples. Any thread. */
     int getLatency() const noexcept        { return hasPlugin() ? latency.load (std::memory_order_relaxed) : 0; }
 

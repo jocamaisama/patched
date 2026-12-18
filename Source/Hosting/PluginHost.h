@@ -78,6 +78,8 @@ public:
     void cancelScan();
     /** Plugins the last scan skipped because they crashed or hung. */
     juce::StringArray getLastSkipped() const   { return lastSkipped; }
+    /** Why the last scan couldn't look at everything (empty if it could). */
+    juce::String getLastScanNote() const       { return lastScanNote; }
     /** The out-of-process scanner, if it was installed next to the plugin. */
     static juce::File findScannerHelper();
 
@@ -100,6 +102,7 @@ private:
     juce::KnownPluginList knownPlugins;
     std::unique_ptr<ScanThread> scanThread;
     juce::StringArray lastSkipped;
+    juce::String lastScanNote;
     juce::StringArray customFolders;
     juce::StringArray recent;   // identifier strings, newest first
     void loadSettings();

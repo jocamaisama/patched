@@ -133,6 +133,8 @@ public:
     void clearChain (int chainId);
     void moveEffect (int chainId, int from, int to);
     void setChainParallel (int chainId, bool parallel);
+    /** Turns all of a strip's effects off or on together (undoable). */
+    void setChainBypassed (int chainId, bool bypassed);
 
     /** Resets a slot's parameters to their defaults. */
     void resetSlotParameters (int slot);
@@ -249,7 +251,8 @@ private:
     void setRackOrder (const juce::Array<int>&);
     void installEffect (int chainId, InsertSlot&, std::unique_ptr<juce::AudioPluginInstance>);
     void loadEffectInternal (int chainId, int position, const juce::PluginDescription&, juce::MemoryBlock state,
-                             std::unique_ptr<juce::XmlElement> fallbackXml, LoadCallback onDone);
+                             std::unique_ptr<juce::XmlElement> fallbackXml, LoadCallback onDone,
+                             std::function<void (juce::AudioPluginInstance&)> beforeInstall = {});
     void restoreChain (int targetChainId, const juce::XmlElement& chainXml);
     std::map<InsertSlot*, int> insertGeneration;
     /** Returns true if the block holds a note-on. */

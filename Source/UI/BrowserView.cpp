@@ -255,7 +255,9 @@ void BrowserView::startScan()
             safe->status = "Scan finished: " + juce::String (safe->picker.getNumPlugins()) + " plugins."
                            + (skipped.isEmpty() ? juce::String()
                                                 : " Skipped " + juce::String (skipped.size()) + " that crashed or hung: "
-                                                      + skipped.joinIntoString (", ") + " (see Skipped).");
+                                                      + skipped.joinIntoString (", ") + " (see Skipped).")
+                           + (safe->processor.getHost().getLastScanNote().isEmpty() ? juce::String()
+                                                                                    : " " + safe->processor.getHost().getLastScanNote());
             safe->repaint();
         });
 }

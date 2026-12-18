@@ -78,6 +78,8 @@ std::unique_ptr<juce::XmlElement> createChainXml (int chainId, const EffectChain
     auto xml = std::make_unique<juce::XmlElement> ("CHAIN");
     xml->setAttribute ("id", chainId);
     xml->setAttribute ("parallel", chain.parallel.load() ? 1 : 0);
+    if (chain.bypassed.load())
+        xml->setAttribute ("bypass", 1);
 
     for (int pos = 0; pos < EffectChain::numInserts; ++pos)
     {
@@ -113,6 +115,7 @@ ChainToRestore parseChainXml (const juce::XmlElement& chainXml)
     ChainToRestore chain;
     chain.chainId = chainXml.getIntAttribute ("id", -1);
     chain.parallel = chainXml.getIntAttribute ("parallel") != 0;
+    chain.bypassed = chainXml.getIntAttribute ("bypass") != 0;
 
     for (auto* ix : chainXml.getChildWithTagNameIterator ("INSERT"))
     {

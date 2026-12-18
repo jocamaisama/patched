@@ -387,7 +387,10 @@ bool apply (juce::AudioPluginInstance& plugin, const Parsed& parsed, juce::Strin
             return true;
         const auto& data = parsed.format == "fxp" ? parsed.raw : parsed.component;
         const juce::Span<const std::byte> span (static_cast<const std::byte*> (data.getData()), data.getSize());
-        const bool ok = parsed.format == "fxp" ? vst2->loadFromFXBFile (span) : vst2->setChunkData (span, true);
+        // FL saves a VST2's whole state the way DAWs do (the "bank" chunk, as JUCE's own
+        // getStateInformation does too), so it goes back in as a bank, not a single program.
+        const bool ok = parsed.format == "fxp" ? vst2->loadFromFXBFile (span)
+                                               : vst2->setChunkData (span, parsed.format != "fst");
         message = ok ? "Loaded the " + label + " into " + plugin.getName() + "."
                      : plugin.getName() + " didn't accept that " + label + ".";
         return ok;

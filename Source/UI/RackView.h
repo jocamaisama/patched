@@ -47,6 +47,11 @@ private:
     AddRackPlate addPlate;
 
     juce::TextButton undoButton { "Undo" };
+    juce::TextButton removeSelectedButton { "Remove selected" }, clearAllButton { "Clear all racks" };
+    juce::Array<int> selection;   // slots picked with Ctrl-click
+    void toggleSelected (int slot);
+    void updateSelectionButtons();
+    void confirmRemove (const juce::Array<int>& slots, const juce::String& what);
     juce::String undoText;
     juce::Rectangle<int> undoBar;
     int undoTicksLeft = 0;

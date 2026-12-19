@@ -4,6 +4,7 @@
 #include "Hosting/PluginStateFiles.h"
 #include "LevelMeter.h"
 #include "PluginPicker.h"
+#include "ConfirmPanel.h"
 
 namespace patched
 {
@@ -484,7 +485,23 @@ public:
         fader.setBounds (r.withTrimmedBottom (10));   // above the bottom screws
     }
 
-    void mouseDown (const juce::MouseEvent& e) override   { if (isRackChain (chainId)) owner.beginStripDrag (*this, chainId, e.getEventRelativeTo (getParentComponent())); }
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu())
+        {
+            juce::PopupMenu m;
+            auto* c = owner.getProcessor().getChain (chainId);
+            m.addItem (1, "Clear all effects", c != nullptr && c->hasAnyEffect());
+            m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(),
+                             [safe = juce::Component::SafePointer<EffectsView> (&owner), id = chainId] (int r)
+                             {
+                                 if (safe != nullptr && r == 1)
+                                     safe->confirmClearStrip (id);
+                             });
+            return;
+        }
+        if (isRackChain (chainId)) owner.beginStripDrag (*this, chainId, e.getEventRelativeTo (getParentComponent()));
+    }
     void mouseDrag (const juce::MouseEvent& e) override   { if (isRackChain (chainId)) owner.continueStripDrag (e.getEventRelativeTo (getParentComponent())); }
     void mouseUp (const juce::MouseEvent& e) override     { if (isRackChain (chainId)) owner.endStripDrag (e.getEventRelativeTo (getParentComponent())); }
 
@@ -955,6 +972,37 @@ void EffectsView::toggleBypass (int chainId, int position)
     processor.recordAction (now ? "Bypass effect" : "Turn effect back on", [set, now] { set (! now); }, [set, now] { set (now); });
 }
 
+void EffectsView::confirmClearStrip (int chainId)
+{
+    auto* chain = processor.getChain (chainId);
+    if (chain == nullptr || ! chain->hasAnyEffect())
+        return;
+
+    int count = 0;
+    for (int p = 0; p < EffectChain::numInserts; ++p)
+        if (chain->getInsert (p).hasPlugin() || chain->getInsert (p).missingPluginXml != nullptr)
+            ++count;
+
+    auto clear = [safe = juce::Component::SafePointer<EffectsView> (this), chainId]
+    {
+        if (safe != nullptr)
+            safe->processor.clearAllEffects (chainId);
+    };
+
+    auto& library = processor.getPresetLibrary();
+    auto* top = getTopLevelComponent();
+    if (! library.shouldConfirmDeletes() || top == nullptr)
+    {
+        clear();
+        return;
+    }
+    ConfirmPanel::show (*top, "Clear " + chainName (chainId) + "?",
+                        "Removes " + juce::String (count) + (count == 1 ? " effect" : " effects")
+                            + " from this strip. Ctrl+Z brings them back.",
+                        "Clear all effects", clear,
+                        [&library] { library.setConfirmDeletes (false); });
+}
+
 void EffectsView::insertAboutToChange (InsertSlot* insert)
 {
     if (auto* windows = PluginWindows::forComponent (*this))
@@ -999,6 +1047,7 @@ void EffectsView::showInsertMenu (int chainId, int position, juce::Component& ta
         menu.addItem (1, "Open editor", insert.hasPlugin());
         menu.addItem (2, "Bypass", true, insert.bypassed.load());
         menu.addItem (3, "Remove");
+        menu.addItem (4, "Clear all effects on this strip");
     }
 
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target),
@@ -1019,6 +1068,8 @@ void EffectsView::showInsertMenu (int chainId, int position, juce::Component& ta
             }
             else if (result == 3)
                 processor.clearEffect (chainId, position);
+            else if (result == 4)
+                confirmClearStrip (chainId);
         });
 }
 

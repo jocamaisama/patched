@@ -497,6 +497,32 @@ void PatchedProcessor::setChainParallel (int chainId, bool parallel)
     }
 }
 
+void PatchedProcessor::clearAllEffects (int chainId)
+{
+    auto* chain = getChain (chainId);
+    if (chain == nullptr || ! chain->hasAnyEffect())
+        return;
+
+    beginUndoStep ("Clear all effects");
+    auto before = snapshotChain (chainId);
+    // One at a time: installEffect closes the window, swaps the plugin out under the
+    // audio lock, then destroys it outside every lock.
+    for (int p = 0; p < EffectChain::numInserts; ++p)
+        if (chain->getInsert (p).hasPlugin() || chain->getInsert (p).missingPluginXml != nullptr)
+            clearEffectInternal (chainId, p);
+    recordChainChange (chainId, "Clear all effects", std::move (before));
+    listeners.call ([chainId] (Listener& l) { l.effectsChanged (chainId); });
+}
+
+void PatchedProcessor::removeRacks (const juce::Array<int>& slots)
+{
+    if (slots.isEmpty())
+        return;
+    beginUndoStep (slots.size() > 1 ? "Remove " + juce::String (slots.size()) + " racks" : juce::String ("Remove rack"));
+    for (auto slot : slots)
+        removeRack (slot);   // each is recorded in the same undo step
+}
+
 void PatchedProcessor::setChainBypassed (int chainId, bool bypassed)
 {
     if (auto* chain = getChain (chainId))

@@ -61,7 +61,26 @@ public:
 
     /** Drag on the faceplate itself (not on a control) to reorder racks. */
     std::function<void (const juce::MouseEvent&)> onRackDragStart, onRackDrag, onRackDragEnd;
-    void mouseDown (const juce::MouseEvent& e) override   { if (onRackDragStart) onRackDragStart (e.getEventRelativeTo (getParentComponent())); }
+    bool selected = false;
+    /** Ctrl-click (Cmd on Mac) selects racks for "Remove selected". */
+    std::function<void()> onToggleSelected;
+    void setSelected (bool s)   { if (s != selected) { selected = s; repaint(); } }
+    bool isSelected() const     { return selected; }
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        if (! selected) return;
+        g.setColour (juce::Colour (0xffffb347));
+        g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (2.5f), 4.0f, 3.0f);
+    }
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isCommandDown())
+        {
+            if (onToggleSelected) onToggleSelected();
+            return;
+        }
+        if (onRackDragStart) onRackDragStart (e.getEventRelativeTo (getParentComponent()));
+    }
     void mouseDrag (const juce::MouseEvent& e) override   { if (onRackDrag) onRackDrag (e.getEventRelativeTo (getParentComponent())); }
     void mouseUp (const juce::MouseEvent& e) override     { if (onRackDragEnd) onRackDragEnd (e.getEventRelativeTo (getParentComponent())); }
 

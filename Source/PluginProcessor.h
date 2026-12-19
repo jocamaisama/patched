@@ -133,6 +133,12 @@ public:
     void clearChain (int chainId);
     void moveEffect (int chainId, int from, int to);
     void setChainParallel (int chainId, bool parallel);
+    /** Removes every effect from a strip in one undo step. Each plugin's window closes
+        first and plugins are unloaded one at a time, each with its audio paused. */
+    void clearAllEffects (int chainId);
+    /** Removes several racks in one undo step (Ctrl+Z brings them all back). */
+    void removeRacks (const juce::Array<int>& slots);
+
     /** Turns all of a strip's effects off or on together (undoable). */
     void setChainBypassed (int chainId, bool bypassed);
 

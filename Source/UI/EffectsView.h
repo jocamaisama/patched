@@ -36,6 +36,8 @@ public:
     PatchedProcessor& getProcessor() noexcept   { return processor; }
     /** Turns an effect's bypass on or off, with undo. */
     void toggleBypass (int chainId, int position);
+    /** Asks (unless turned off), then removes every effect on a strip. */
+    void confirmClearStrip (int chainId);
 
     void beginStripDrag (juce::Component& strip, int slot, const juce::MouseEvent&);
     void continueStripDrag (const juce::MouseEvent&);

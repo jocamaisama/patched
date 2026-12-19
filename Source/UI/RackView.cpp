@@ -1,5 +1,6 @@
 #include "RackView.h"
 #include "RackLookAndFeel.h"
+#include "ConfirmPanel.h"
 
 namespace patched
 {
@@ -27,6 +28,18 @@ RackView::RackView (PatchedProcessor& p) : processor (p)
 
     content.addAndMakeVisible (addPlate);
     addPlate.onClick = [this] { showAddMenu(); };
+
+    removeSelectedButton.setTooltip ("Remove the racks you Ctrl-clicked (Ctrl+Z brings them back)");
+    clearAllButton.setTooltip ("Remove every rack (Ctrl+Z brings them back)");
+    removeSelectedButton.onClick = [this] { confirmRemove (selection, juce::String (selection.size()) + " selected rack" + (selection.size() == 1 ? "" : "s")); };
+    clearAllButton.onClick = [this]
+    {
+        juce::Array<int> all;
+        for (auto& f : faceplates) all.add (f->getSlotIndex());
+        confirmRemove (all, "all " + juce::String (all.size()) + " rack" + (all.size() == 1 ? "" : "s"));
+    };
+    content.addChildComponent (removeSelectedButton);
+    content.addChildComponent (clearAllButton);
 
     addChildComponent (undoButton);
     undoButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xffffb347));
@@ -112,10 +125,15 @@ void RackView::rebuild()
             f->onRackDragStart = [this, f] (const juce::MouseEvent& e) { startRackDrag (*f, e); };
             f->onRackDrag      = [this] (const juce::MouseEvent& e) { continueRackDrag (e); };
             f->onRackDragEnd   = [this] (const juce::MouseEvent& e) { endRackDrag (e); };
+            f->onToggleSelected = [this, slot] { toggleSelected (slot); };
         }
     }
 
     faceplates = std::move (next); // faceplates no longer shown are deleted here
+    selection.removeIf ([&order] (int s) { return ! order.contains (s); });
+    for (auto& f : faceplates)
+        f->setSelected (selection.contains (f->getSlotIndex()));
+    updateSelectionButtons();
     addPlate.setEnabled (order.size() < RackEngine::numSlots);
     resized();
 }
@@ -216,7 +234,60 @@ void RackView::endRackDrag (const juce::MouseEvent&)
     }
 
     dropIndex = -1;
+    if (f != nullptr && ! dragMoved && ! selection.isEmpty())
+    {
+        // A plain click on a rack ends the selection.
+        selection.clear();
+        for (auto& p : faceplates) p->setSelected (false);
+        updateSelectionButtons();
+    }
     layoutContent();
+}
+
+void RackView::toggleSelected (int slot)
+{
+    if (selection.contains (slot)) selection.removeFirstMatchingValue (slot);
+    else selection.add (slot);
+    if (auto* f = findFaceplate (slot))
+        f->setSelected (selection.contains (slot));
+    updateSelectionButtons();
+}
+
+void RackView::updateSelectionButtons()
+{
+    removeSelectedButton.setButtonText ("Remove selected (" + juce::String (selection.size()) + ")");
+    removeSelectedButton.setVisible (! selection.isEmpty());
+    clearAllButton.setVisible (! faceplates.empty());
+    layoutContent();
+}
+
+void RackView::confirmRemove (const juce::Array<int>& slots, const juce::String& what)
+{
+    if (slots.isEmpty())
+        return;
+
+    // Pick up every plugin window first; removing then unloads one rack at a time.
+    auto remove = [safe = juce::Component::SafePointer<RackView> (this), slots]
+    {
+        if (safe == nullptr)
+            return;
+        for (auto s : slots)
+            if (auto* f = safe->findFaceplate (s))
+                f->closePluginWindow();
+        safe->selection.clear();
+        safe->processor.removeRacks (slots);
+    };
+
+    auto& library = processor.getPresetLibrary();
+    auto* top = getTopLevelComponent();
+    if (! library.shouldConfirmDeletes() || top == nullptr)
+    {
+        remove();
+        return;
+    }
+    ConfirmPanel::show (*top, "Remove " + what + "?",
+                        "Their plugins are closed one at a time. Ctrl+Z brings them back.",
+                        "Remove", remove, [&library] { library.setConfirmDeletes (false); });
 }
 
 void RackView::layoutContent()
@@ -247,6 +318,10 @@ void RackView::layoutContent()
     }
 
     addPlate.setBounds (0, y + 4, w, 56);
+    auto buttons = addPlate.getBounds().reduced (14, 14);
+    clearAllButton.setBounds (buttons.removeFromRight (150));
+    buttons.removeFromRight (8);
+    removeSelectedButton.setBounds (buttons.removeFromRight (180));
     content.setSize (w, y + 64);
 }
 

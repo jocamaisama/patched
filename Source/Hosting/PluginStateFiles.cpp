@@ -218,6 +218,26 @@ static Parsed parseFstPlugin (const juce::uint8* pluginData, size_t pluginDataSi
     if (p.pluginName.isEmpty())
         p.pluginName = displayName;
 
+    // VST2: FL puts a 21-byte header in front of the plugin's own chunk:
+    // int32 -9, byte 13, int32 -2, int64 chunk size, int32 0. Only the chunk after it
+    // belongs to the plugin; handing the header over crashes some (LFOTool did).
+    if (p.vst2UniqueId != 0)
+    {
+        const auto* st = static_cast<const juce::uint8*> (p.component.getData());
+        const auto total = p.component.getSize();
+        constexpr size_t headerSize = 21;
+        if (total > headerSize && readU32LE (st) == 0xfffffff7u
+            && (juce::uint64) readU32LE (st + 9) + ((juce::uint64) readU32LE (st + 13) << 32) == total - headerSize)
+        {
+            p.component = juce::MemoryBlock (st + headerSize, total - headerSize);
+        }
+        else
+        {
+            // An unknown layout could crash the plugin, so don't guess.
+            p.error = "PATCHED doesn't recognise how FL saved this VST2's settings, so it won't risk loading them";
+        }
+    }
+
     // Some states are a whole VST3 preset inside.
     if (p.component.getSize() > 48 && std::memcmp (p.component.getData(), "VST3", 4) == 0)
     {

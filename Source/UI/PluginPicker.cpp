@@ -155,17 +155,30 @@ void PluginPicker::choose (int row)
         return;
 
     auto* box = findParentComponentOfClass<juce::CallOutBox>();
+    if (box != nullptr)
+    {
+        // Hide at once but stay in front for a moment: the second click of a double-click
+        // would otherwise land on whatever is under the pop-up (the tab bar, say).
+        if (picked)
+            return;
+        picked = true;
+        box->setAlpha (0.0f);
+        juce::Timer::callAfterDelay (450, [safeBox = juce::Component::SafePointer<juce::CallOutBox> (box)]
+        {
+            if (safeBox != nullptr)
+                safeBox->dismiss();
+        });
+    }
+
     if (chosen.type == Row::Type::action)
     {
-        auto run = actions[(size_t) chosen.action].run;
-        if (box != nullptr) box->dismiss();
-        if (run) run();
+        if (auto run = actions[(size_t) chosen.action].run)
+            run();
         return;
     }
 
-    auto pick = onPick;
-    if (box != nullptr) box->dismiss();
-    if (pick) pick (chosen.desc);
+    if (auto pick = onPick)
+        pick (chosen.desc);
 }
 
 void PluginPicker::moveSelection (int delta)

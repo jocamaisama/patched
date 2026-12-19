@@ -1210,6 +1210,31 @@ public:
 
                 const auto all = parseFstAll (f.getMemoryBlock());
                 expectEquals ((int) all.size(), 2);
+
+                // FL's VST2 header in front of the chunk is removed; an unknown layout is refused.
+                {
+                    juce::MemoryOutputStream st;
+                    le32 (st, 0xfffffff7u); st.writeByte (13); le32 (st, 0xfffffffeu); le64 (st, 5); le32 (st, 0);
+                    st.write ("CHUNK", 5);
+                    juce::MemoryOutputStream rec;
+                    le32 (rec, 12);
+                    le32 (rec, 51); le64 (rec, 4); rec.write ("OffX", 4);
+                    le32 (rec, 54); le64 (rec, 7); rec.write ("LFOTool", 7);
+                    le32 (rec, 53); le64 (rec, st.getDataSize()); rec.write (st.getData(), st.getDataSize());
+                    juce::MemoryOutputStream ev;
+                    ev.writeByte ((char) 213); ev.writeByte ((char) rec.getDataSize()); ev.write (rec.getData(), rec.getDataSize());
+                    auto v = parseFstAll (ev.getMemoryBlock());
+                    expect (v.size() == 1 && v[0].ok() && v[0].component.toString() == "CHUNK");
+
+                    juce::MemoryOutputStream bad;
+                    le32 (bad, 12);
+                    le32 (bad, 51); le64 (bad, 4); bad.write ("OffX", 4);
+                    le32 (bad, 53); le64 (bad, 5); bad.write ("XXXXX", 5);
+                    juce::MemoryOutputStream ev2;
+                    ev2.writeByte ((char) 213); ev2.writeByte ((char) bad.getDataSize()); ev2.write (bad.getData(), bad.getDataSize());
+                    auto w = parseFstAll (ev2.getMemoryBlock());
+                    expect (w.size() == 1 && ! w[0].ok());
+                }
                 if (all.size() == 2)
                 {
                     expectEquals (all[0].pluginName, juce::String ("Kleverb"));

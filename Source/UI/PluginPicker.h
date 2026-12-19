@@ -78,6 +78,7 @@ private:
     std::vector<Row> rows;
     juce::Array<juce::PluginDescription> plugins;
     int numPlugins = 0;
+    bool picked = false;   // in a pop-up: already chose, waiting to close
 
     juce::TextEditor search;
     juce::ListBox list { "plugins", this };

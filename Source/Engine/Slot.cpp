@@ -69,7 +69,16 @@ std::unique_ptr<juce::AudioPluginInstance> Slot::setPlugin (std::unique_ptr<juce
     // Everything that can allocate or take time happens before the lock.
     if (newPlugin != nullptr)
     {
-        newPlugin->enableAllBuses();
+        // Only the main stereo output is used, so leave extra outputs and inputs as the
+        // plugin set them, the way DAWs do. Turning on every bus made some plugins crash.
+        auto layout = newPlugin->getBusesLayout();
+        if (layout.outputBuses.size() > 0 && layout.outputBuses.getReference (0) != juce::AudioChannelSet::stereo())
+        {
+            auto stereo = layout;
+            stereo.outputBuses.getReference (0) = juce::AudioChannelSet::stereo();
+            if (newPlugin->checkBusesLayoutSupported (stereo))
+                newPlugin->setBusesLayout (stereo);
+        }
         newPlugin->setRateAndBufferSizeDetails (sampleRate, maxBlockSize);
         newPlugin->prepareToPlay (sampleRate, maxBlockSize);
         newScratch.setSize (juce::jmax (2, newPlugin->getTotalNumInputChannels(), newPlugin->getTotalNumOutputChannels()),
